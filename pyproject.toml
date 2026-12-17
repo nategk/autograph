@@ -25,7 +25,7 @@ server = ["fastapi", "uvicorn", "httpx", "webauthn>=2"]   # the gateway and the 
 calendar = ["icalendar", "recurring_ical_events"]
 icloud = ["lxml"]
 maps = ["playwright"]
-dev = ["pytest", "fastapi", "httpx"]
+dev = ["pytest", "fastapi", "httpx", "webauthn>=2", "lxml"]   # everything the tests import
 
 [project.scripts]
 autograph = "autograph.cli:main"

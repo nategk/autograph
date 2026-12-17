@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install pytest fastapi httpx "webauthn>=2"
+      - run: python -m pip install -e ".[dev]"
       - name: Compile every Python file
         run: python -m compileall -q autograph tests
       - name: Check shell scripts parse
@@ -28,14 +28,16 @@ jobs:
 
   mac-python:
     # The Mac runs the core, the CLI, sync and the Apple connectors on macOS's system Python 3.9, straight from a checkout.
+    # uv supplies 3.9 because setup-python no longer ships it for current runners.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.9"
-      - run: python -m compileall -q autograph/__init__.py autograph/__main__.py autograph/cli.py autograph/core autograph/sync autograph/connectors/apple
-      - run: AUTOGRAPH_PYTHON=python bin/autograph connectors --check
+      - uses: astral-sh/setup-uv@v6
+      - run: uv python install 3.9
+      - run: |
+          PY="$(uv python find 3.9)"
+          "$PY" -m compileall -q autograph/__init__.py autograph/__main__.py autograph/cli.py autograph/core autograph/sync autograph/connectors/apple
+          AUTOGRAPH_PYTHON="$PY" bin/autograph connectors --check
 
   secrets:
     runs-on: ubuntu-latest
