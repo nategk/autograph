@@ -137,7 +137,7 @@ def test_reader(tmp_path):
 
 
 def test_archive_keeps_every_backup(tmp_path):
-    src = tmp_path / "icloud"; src.mkdir()
+    src = tmp_path / "incoming"; src.mkdir()
     z = backup(tmp_path / "x"); z.rename(src / z.name)
     dest = tmp_path / "kept"
     assert backups.archive_new(str(src), dest) == [z.name]
