@@ -2,7 +2,7 @@
 name = "claude-code"
 title = "Claude Code"
 type = "chats"          # what kind of data: groups connectors in `autograph connectors`
-runs_on = "pi"          # pi | mac
+platform = "any"          # what the code needs: any | macos
 access = "read-write"   # read-write: also writes back to the source
 status = "stable"          # stable | needs-external | planned
 brings_in = "Memory and transcripts; files new memory notes into topic folders"

@@ -12,7 +12,7 @@ that says what kind of data it brings in. Code shared by one vendor's connectors
    name = "google-tasks"         # the folder path with dashes: connectors/google/tasks
    title = "Google Tasks"
    type = "tasks"                # notes, tasks, messages, calendar, contacts, files, places, music, films, chats, ...
-   runs_on = "pi"                # pi | mac
+   platform = "any"              # any | macos (macos only when it needs Apple apps or files)
    access = "read"               # read | read-write (no connector permanently deletes anything)
    status = "stable"             # stable | needs-external | planned
    brings_in = "Task lists"
@@ -34,6 +34,10 @@ that says what kind of data it brings in. Code shared by one vendor's connectors
 
    Write notes under `settings.ROOT`, read credentials from `settings.CONFIG/<vendor>/`, and keep raw data in
    `settings.SHARE/<connector>/`. Never put a personal value in a default. Use `settings.TZ` for times.
+
+   Read and write local folders only. Never name a machine, run rclone, rsync, ssh or scp, or assume which machine you
+   are on: when a source lives elsewhere, take a folder argument (`--source`, `--outbox`) and let the job bring it there
+   with `autograph transfer copy` or `autograph transfer serve`. A test fails the build otherwise.
 4. Write notes with frontmatter (`title`, `type`, `tags`, `summary`, `updated`) and keep permalinks stable with
    `notes.keep_permalink`. A `summary` is what `_index.md` shows. When you change notes, run the vault filter over them:
    `subprocess.run(settings.command("vault", "scrub", "--apply", "--changed"))`.

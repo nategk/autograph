@@ -1,6 +1,6 @@
 """Apple Notes -> notes-apple/ in the data folder. One-way, read-only mirror (edit in Notes); incremental via notes-apple/.state.json.
 Notes has no safe write API, locked notes cannot be read and rich text does not round-trip, so this never writes back.
-Runs on the Mac. Usage: autograph run apple-notes [--dry-run]"""
+Needs macOS. Usage: autograph run apple-notes [--dry-run]"""
 import os, re, json, hashlib
 from html.parser import HTMLParser
 from autograph.connectors.apple._mac import REPO, DRY, jxa, write, slug, run

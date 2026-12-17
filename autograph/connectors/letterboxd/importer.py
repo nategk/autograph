@@ -108,8 +108,6 @@ updated: {TODAY}
 - [[reviews]] — {settings.OWNER_S} written reviews, newest first
 - [[watchlist]] — watchlist size and breakdown; full list in `data/letterboxd/watchlist.csv`
 - [[how-it-refreshes]] — data sources, refresh schedule, what is not covered
-- [[letterboxd-pi-project]] — how the Pi's ~/letterboxd folder, cron and Chromium write helper are set up
-- [[letterboxd-ratings-reviews-todo]] — planned: daily cron that also pulls ratings and reviews
 - Data: `data/letterboxd/films.csv` (all films, ratings, dates), `data/letterboxd/watchlist.csv`
 """)
 print(f"watched={len(W)} rated={len(R)} watchlist={len(watchlist)} reviews={len(reviews)} favs={len(favs)}")

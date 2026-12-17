@@ -3,19 +3,18 @@
 <plist version="1.0"><dict>
   <key>Label</key><string>__LABEL__</string>
   <key>ProgramArguments</key><array>__ARGS__</array>
-  <key>StartInterval</key><integer>__INTERVAL__</integer>
+  <key>StartInterval</key><integer>60</integer>
   <key>RunAtLoad</key><true/>
+  <key>AbandonProcessGroup</key><true/>
   <key>Nice</key><integer>10</integer>
   <key>LowPriorityIO</key><true/>
   <key>ProcessType</key><string>Background</string>
-  <key>StandardOutPath</key><string>__HOME__/Library/Logs/__NAME__.log</string>
-  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/__NAME__.log</string>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/autograph-scheduler.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/autograph-scheduler.log</string>
   <key>EnvironmentVariables</key><dict>
-    <key>PATH</key><string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+    <key>PATH</key><string>__BIN__:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
     <key>AUTOGRAPH_DIR</key><string>__DATA__</string>
     <key>AUTOGRAPH_PYTHON</key><string>__PY__</string>
-    <key>AUTOGRAPH_PI_HOST</key><string>__HOST__</string>
-    <key>AUTOGRAPH_PI_DIR</key><string>__PIDIR__</string>
-    <key>AUTOGRAPH_PI_CMD</key><string>__PICMD__</string>
+    <key>AUTOGRAPH_HOST</key><string>__HOST__</string>
   </dict>
 </dict></plist>

@@ -138,7 +138,7 @@ permalink: {settings.PROJECT}/places/google-maps-lists
 - Closed places are flagged ⚠ and grouped under Closed/unknown when Google shows no category; do not recommend them. The flag is what Google shows for the *saved listing*: a place that moved, rebranded or reopened under a new listing can still show closed here, so check Maps before telling {settings.OWNER} a place is gone.
 - **Counts:** Google's list header can be a place or two higher than what its list view shows; the difference is reported in each note.
 - **Sensitive:** the Personal group holds saved home addresses and pins ({settings.OWNER_S} own and a few others). Do not repeat them outside the conversation that needs them.
-- **Refresh:** weekly (Saturday 06:15, Pi cron, low priority). Neighborhoods and hand-filled categories come from `data/places/overrides/<slug>.tsv` and are never overwritten; new places have a blank neighborhood until someone adds one there.
+- **Refresh:** weekly (set in _meta/jobs.toml, low priority). Neighborhoods and hand-filled categories come from `data/places/overrides/<slug>.tsv` and are never overwritten; new places have a blank neighborhood until someone adds one there.
 - **Add a list:** `autograph run google-maps --add-list "Name" "<share link>" --city "<City>"` then run the script once (or wait for the weekly run). The share link is the `https://www.google.com/maps/placelists/list/...` URL (Share > anyone with the link).
 """
 

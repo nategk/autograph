@@ -1,4 +1,4 @@
-"""Shared by the Apple connectors that run on the Mac (notes, reminders): run a JXA script with osascript, write into the
+"""Shared by the Apple connectors that need macOS (notes, reminders): run a JXA script with osascript, write into the
 data folder, and the dry-run and fixture switches. Python 3.9 compatible, standard library only.
 Test without macOS: AUTOGRAPH_APPLE_FAKE=<dir with one <script>.json per script, e.g. notes_list.json> """
 import os, sys, re, json, subprocess, datetime

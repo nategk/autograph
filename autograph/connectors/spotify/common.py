@@ -129,7 +129,7 @@ def render_history():
     if not src:
         write_note("music/listening-history.md", "Spotify listening history",
                    f"{settings.OWNER_S} Spotify listening history; no data collected yet.",
-                   "No listening data yet. The hourly API poll only sees the last 50 plays; full history needs Spotify's extended streaming history export (drop it in ~/.local/share/autograph/spotify/inbox/ on the Pi; see scripts/ingest/spotify_history.py).", ["history"])
+                   "No listening data yet. The hourly API poll only sees the last 50 plays; full history needs Spotify's extended streaming history export (drop it in ~/.local/share/autograph/spotify/inbox/ where the job runs, or run `autograph run spotify history import`).", ["history"])
         return
     cov = "\n".join(f"- {s}: {n} rows, {a[:10]} to {b[:10]}" for s, n, a, b in src)
     yrs = _rank(c, f"SELECT substr(ts,1,4) y, COUNT(*), COALESCE(SUM(ms_played),0), COUNT(ms_played), COUNT(DISTINCT artist), COALESCE(SUM(skipped),0), COUNT(skipped) FROM plays WHERE {CNT} GROUP BY y ORDER BY y")

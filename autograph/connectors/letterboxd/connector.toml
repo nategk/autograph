@@ -2,7 +2,7 @@
 name = "letterboxd"
 title = "Letterboxd"
 type = "films"          # what kind of data: groups connectors in `autograph connectors`
-runs_on = "pi"          # pi | mac
+platform = "any"          # what the code needs: any | macos
 access = "read"   # read: never changes the source
 status = "stable"          # stable | needs-external | planned
 brings_in = "Films, ratings, watchlist, reviews"

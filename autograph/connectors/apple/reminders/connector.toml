@@ -2,10 +2,10 @@
 name = "apple-reminders"
 title = "Apple Reminders"
 type = "tasks"          # what kind of data: groups connectors in `autograph connectors`
-runs_on = "mac"          # pi | mac
+platform = "macos"          # what the code needs: any | macos
 access = "read-write"   # read-write: also writes back to the source
 status = "stable"          # stable | needs-external | planned
 brings_in = "Reminders lists, mirrored; lines in tasks/to-apple.md become real reminders"
 writes = ["tasks/"]   # what it owns in the data folder
 main = "sync"          # module run by `autograph run apple-reminders`
-requires = "macOS with Reminders; osascript (JXA). Runs from the Mac agent installed by deploy/mac/install.sh."
+requires = "macOS with Reminders; osascript (JXA). Run it from a job whose host is a Mac (deploy/macos/install.sh sets one up)."

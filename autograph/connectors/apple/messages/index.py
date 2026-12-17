@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local full-text index of the iMessage/SMS copy in data/messages/ (written by the Mac job, git-ignored, Pi only).
+"""Local full-text index of the iMessage/SMS copy in data/messages/ (filed by `ingest`, git-ignored, kept only where the data folder lives).
 Index: ~/.local/share/autograph/messages/index.db (mode 600), SQLite FTS5, never in the repo, never mirrored. Incremental: only monthly files whose size/mtime changed are re-read.
 Built for an LLM to triage quickly: messages are grouped into CONVERSATIONS (a burst of messages in one chat; a gap of more than 4 hours starts a new one) and each conversation
 gets a start/end, size, participants, a preview and its most distinctive keywords (TF-IDF, no LLM), so a search can answer "is there anything relevant in this thread?" at a glance.

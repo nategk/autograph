@@ -6,7 +6,7 @@
 
 How to get the export: spotify.com/account/privacy -> "Download your data" -> tick *Extended streaming history*
 -> Request. Spotify emails a link in up to ~30 days; download `my_spotify_data.zip` and drop it into
-~/.local/share/autograph/spotify/inbox/ on the Pi (or run `import` on it). Also understands the basic account-data
+~/.local/share/autograph/spotify/inbox/ where the job runs (or run `import` on it). Also understands the basic account-data
 `StreamingHistory_music_*.json` files (no URIs or skip flags, so less detail).
 
 Privacy: only timestamp, track/episode, artist, album, ms played, skipped flag and platform family are kept.

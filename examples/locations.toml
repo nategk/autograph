@@ -1,0 +1,26 @@
+# Named places that files move between. Copy to <your data folder>/_meta/locations.toml.
+# Jobs, `autograph transfer` and `autograph sync mirror` refer to these as @name or @name/sub/path, so how a machine or
+# a cloud folder is reached is written once, here, and nowhere in code. Check with `autograph transfer locations`.
+#
+# A value is one of:
+#   /path, ~/path            a folder on the machine that uses it (a mounted drive or a synced cloud folder counts)
+#   rclone:REMOTE:PATH       anything rclone reaches (cloud drives, object storage, WebDAV, SFTP); set up with `rclone config`
+#   ssh:[USER@]HOST:PATH     a folder on another machine, copied with rsync over ssh (PATH is relative to its home)
+#   ssh:[USER@]HOST          another machine, for `autograph sync keychain --remote`
+#   @other[/sub] or @machine:PATH   build on another name
+#
+# This file is in the data folder, so every machine reads it. A [location.<host>] table overrides names on the machine
+# whose AUTOGRAPH_HOST is <host>, so one name can mean the same place reached in different ways.
+
+[location]
+# server = "ssh:you@server.example"                          # the machine that keeps the indexes
+# server-inbox = "@server:.local/share/autograph/inbox"      # where other machines drop files for ingest jobs
+# mirror = "rclone:iCloud:Documents/Autograph"               # the two-way Markdown mirror
+# quicken-backups = "rclone:gdrive:Quicken/Automatic Backups"
+# icloud-documents = "rclone:iCloud:Documents"               # read by the iCloud Drive index via `autograph transfer serve`
+
+# [location.server]                                          # on the server itself, the inbox is a local folder
+# server-inbox = "~/.local/share/autograph/inbox"
+
+# [location.mac]                                             # a Mac reads iCloud Drive from its own folder
+# mirror = "~/Library/Mobile Documents/com~apple~CloudDocs/Autograph"

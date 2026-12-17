@@ -1,4 +1,4 @@
-"""Answer 'can the Pi read this Quicken file?' without printing any financial data.
+"""Answer 'can Autograph read this Quicken file?' without printing any financial data.
 
 Reports only structure and row counts: header type, whether the Core Data tables are
 there, the Quicken model version, and which entity names exist.

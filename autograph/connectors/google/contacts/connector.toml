@@ -2,7 +2,7 @@
 name = "google-contacts"
 title = "Google Contacts"
 type = "contacts"          # what kind of data: groups connectors in `autograph connectors`
-runs_on = "pi"          # pi | mac
+platform = "any"          # what the code needs: any | macos
 access = "read-write"   # read-write: also writes back to the source
 status = "stable"          # stable | needs-external | planned
 brings_in = "Contacts mirror; checked adds and updates"

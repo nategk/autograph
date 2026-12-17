@@ -90,3 +90,22 @@ def test_index_and_tools():
         c.execute("INSERT INTO content_fts(content_fts,rank) VALUES('integrity-check',1)")
         assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
 
+
+
+def test_fetch_from_a_local_folder():
+    import datetime, os
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "docs"; (root / "Guide").mkdir(parents=True)
+        f = root / "Guide" / "notes.txt"; f.write_bytes(b"hello palm")
+        stamp = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc).timestamp(); os.utime(f, (stamp, stamp))
+        src = worker.Source(str(root))
+        row = {"path": "Guide/notes.txt", "size": 10, "modified": "2026-01-01T00:00:00+00:00"}
+        out, digest = worker.fetch(row, src, tmp)
+        assert out.read() == b"hello palm" and digest == hashlib.sha256(b"hello palm").hexdigest()
+        for bad, reason in (({"size": 11}, "size-mismatch"), ({"modified": "2026-01-02T00:00:00+00:00"}, "mtime-mismatch"), ({"path": "../x"}, "invalid-path")):
+            try: worker.fetch(dict(row, **bad), src, tmp)
+            except worker.Skip as e: assert str(e) == reason
+            else: raise AssertionError(reason)
+        try: worker.Source(str(root / "missing"))
+        except RuntimeError: pass
+        else: raise AssertionError()

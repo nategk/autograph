@@ -18,19 +18,43 @@ values in effect. No secret belongs in this file.
 | `AUTOGRAPH_INBOX` | `~/autograph-inbox` | drop folder for manual exports |
 | `AUTOGRAPH_INDEX_FOLDERS` | every top-level folder except `archive`, `data`, `inbox` | folders that get `_index.md` |
 
-## Server and Mac
+## Machines and places
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AUTOGRAPH_PI_HOST` | none | ssh destination of the server, used by Mac jobs |
-| `AUTOGRAPH_PI_DIR` | `autograph` | data folder on the server, relative to its home |
-| `AUTOGRAPH_PI_CMD` | `autograph` | the autograph command on the server |
-| `AUTOGRAPH_LAUNCHD_PREFIX` | `com.autograph` | launchd label prefix |
-| `AUTOGRAPH_PYTHON` | `python3` | interpreter `bin/autograph` uses (the Mac agents set it to the one with Full Disk Access) |
+| `AUTOGRAPH_HOST` | `server` | this machine's name; `jobs tick` runs only jobs whose `host` matches it |
+| `AUTOGRAPH_LOCATIONS` | `<data folder>/_meta/locations.toml` | the named places that jobs and commands refer to as `@name` |
+| `AUTOGRAPH_REMOTE_COMMAND` | `autograph` | the autograph command on other machines, for commands run over ssh |
+| `AUTOGRAPH_LAUNCHD_PREFIX` | `com.autograph` | launchd label prefix (macOS) |
+| `AUTOGRAPH_PYTHON` | `python3` | interpreter `bin/autograph` uses (on a Mac, the one with Full Disk Access) |
+| `AUTOGRAPH_MIRROR` | `@mirror` | where `autograph sync mirror` mirrors to: a location name, folder or rclone path |
+| `AUTOGRAPH_ICLOUD_FOLDER` | `Autograph` | the mirror's folder name, which the iCloud Drive index skips |
+| `AUTOGRAPH_NO_VAULT` | unset | set to 1 to skip the vault gate in the mirror (testing only) |
 | `AUTOGRAPH_KEYCHAIN_PREFIX` | `Autograph` | Keychain items are named `<prefix>: <label>` |
-| `AUTOGRAPH_ICLOUD_FOLDER` | `Autograph` | iCloud Drive mirror folder under Documents |
-| `AUTOGRAPH_ICLOUD_REMOTE` | `iCloud:Documents/<folder>` | rclone path for the mirror |
-| `AUTOGRAPH_NO_VAULT` | unset | set to 1 to skip the vault gate in the iCloud mirror (testing only) |
+| `AUTOGRAPH_KEYCHAIN_REMOTES` | none | comma-separated places whose vault queues `autograph sync keychain` reads, besides this machine's |
+
+## Locations
+
+`_meta/locations.toml` names every place outside the current machine's folders, so no job or connector has to know
+how a place is reached. Copy `examples/locations.toml` to start.
+
+```toml
+[location]
+server       = "ssh:you@server.example"
+server-inbox = "@server:.local/share/autograph/inbox"
+mirror       = "rclone:iCloud:Documents/Autograph"
+
+[location.server]                    # on the machine whose AUTOGRAPH_HOST is "server"
+server-inbox = "~/.local/share/autograph/inbox"
+
+[location.mac]
+mirror = "~/Library/Mobile Documents/com~apple~CloudDocs/Autograph"
+```
+
+A value is a local path, `rclone:REMOTE:PATH`, `ssh:[USER@]HOST[:PATH]`, or another name (`@name/sub`). Commands take
+`@name` or `@name/sub`; `autograph transfer locations` shows what each name resolves to on this machine, and
+`autograph jobs check` fails if an enabled job for this machine names one that is missing. rclone remotes and ssh keys
+are set up with rclone and ssh as usual; Autograph only names them.
 
 ## Gateway
 
@@ -60,6 +84,10 @@ values in effect. No secret belongs in this file.
 | Variable | Used by |
 |---|---|
 | `AUTOGRAPH_ICLOUD_DB` | apple-icloud-drive and its files tools: the iCloud catalog database |
+| `AUTOGRAPH_ICLOUD_SOURCE` | apple-icloud-drive index: the folder to read (or pass `--source`; `autograph transfer serve` supplies one for a remote) |
+| `AUTOGRAPH_ICLOUD_INDEX_MEMORY` | apple-icloud-drive index: optional memory limit in MB, for small machines |
+| `AUTOGRAPH_QUICKEN_BACKUPS` | quicken: a local folder of Quicken backups to copy in (or fill `<share>/quicken/backups` with `autograph transfer`) |
+| `AUTOGRAPH_MESSAGES_SRC` | apple-messages index: the ingested messages folder (default `data/messages`) |
 | `AUTOGRAPH_MESSAGES_DB` | the messages tools |
 | `AUTOGRAPH_LETTERBOXD_DIR` | letterboxd: folder holding the official export |
 | `AUTOGRAPH_CHROMIUM` | google-maps: Chromium binary for Playwright |

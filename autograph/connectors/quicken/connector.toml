@@ -2,14 +2,14 @@
 name = "quicken"
 title = "Quicken for Mac"
 type = "finance"        # what kind of data: groups connectors in `autograph connectors`
-runs_on = "pi"          # pi | mac
+platform = "any"       # what the code needs: any | macos
 access = "read"         # read: never changes the source
 status = "needs-external"   # stable | needs-external | planned
 brings_in = "Accounts, transactions, categories, tags and payees from Quicken's automatic backups"
 writes = []             # nothing in the data folder: financial data stays in AUTOGRAPH_SHARE/quicken only
 main = "backups"        # module run by `autograph run quicken`: copy new backups, keep every one
 tools = "tools"         # module with TOOLS and HANDLERS, served by the hub (autograph/core/mcp.py)
-requires = "AUTOGRAPH_QUICKEN_BACKUPS: a folder, or an rclone path, holding Quicken for Mac's Automatic Backups. Quicken must not encrypt the file on close (check with `autograph run quicken probe`)."
+requires = "Quicken for Mac's Automatic Backups, in AUTOGRAPH_SHARE/quicken/backups: copied there from a local folder (AUTOGRAPH_QUICKEN_BACKUPS) or by `autograph transfer`. Quicken must not encrypt the file on close (check with `autograph run quicken probe`)."
 
 [scripts]   # autograph run quicken <script> [args]
 backups = "backups"

@@ -2,7 +2,7 @@
 
 ## What is exposed
 
-Only the gateway's paths are routed from the internet (see `deploy/pi/caddy-snippet.txt`). The hub and Basic Memory
+Only the gateway's paths are routed from the internet (see `deploy/linux/caddy-snippet.txt`). The hub and Basic Memory
 listen on loopback only. Everything else on the server stays on your tailnet or nowhere.
 
 The gateway is the only place tokens are checked. It tells the hub what a token allows in the `X-Autograph-Scope`

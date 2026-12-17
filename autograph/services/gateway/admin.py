@@ -1,4 +1,4 @@
-"""Admin CLI (run on the Pi): enroll | status | revoke-client ID | revoke-all | remove-credential ID"""
+"""Admin CLI (run on the machine that serves the gateway): enroll | status | revoke-client ID | revoke-all | remove-credential ID"""
 from autograph.core import settings  # noqa: F401  (loads ~/.config/autograph/env)
 import sys, os
 from .store import db, new_enroll_code, now

@@ -1,6 +1,7 @@
 # Long-running, low-priority text index for the apple-icloud-drive connector (systemd user unit).
 # Install: cp to ~/.config/systemd/user/ && systemctl --user enable --now autograph-icloud-index
-# The limits below suit a 4 GB Raspberry Pi; loosen them on bigger machines.
+# The index reads documents from a location (_meta/locations.toml, here @icloud-documents) through `autograph transfer serve`,
+# or from a local folder with --source. The limits below suit a small 8 GB single-board server; loosen them on bigger machines.
 [Unit]
 Description=Autograph iCloud Drive document text index
 After=network-online.target
@@ -10,7 +11,7 @@ StartLimitBurst=6
 [Service]
 Type=exec
 EnvironmentFile=-%h/.config/autograph/env
-ExecStart=%h/.venvs/autograph/bin/autograph run apple-icloud-drive index
+ExecStart=%h/.venvs/autograph/bin/autograph transfer serve @icloud-documents -- %h/.venvs/autograph/bin/autograph run apple-icloud-drive index --source {}
 Restart=on-failure
 RestartSec=120
 TimeoutStopSec=25
@@ -26,7 +27,8 @@ LimitFSIZE=8192M
 TasksMax=48
 NoNewPrivileges=yes
 UMask=0077
-Environment=MALLOC_ARENA_MAX=2 GOMAXPROCS=2 GOMEMLIMIT=180MiB
+Environment=MALLOC_ARENA_MAX=2 GOMAXPROCS=2 GOMEMLIMIT=180MiB AUTOGRAPH_ICLOUD_INDEX_MEMORY=896
+# Optional: keep it off the cores other services use, for example CPUAffinity=2 3 on a four-core board.
 
 [Install]
 WantedBy=default.target

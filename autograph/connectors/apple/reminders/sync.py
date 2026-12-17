@@ -1,5 +1,5 @@
 """Apple Reminders <-> tasks/ in the data folder. Lists are mirrored read-only into tasks/<list>.md; lines added to
-tasks/to-apple.md become real reminders (the only write). Runs on the Mac.
+tasks/to-apple.md become real reminders (the only write). Needs macOS.
 Usage: autograph run apple-reminders [--dry-run] [--only mirror|to-apple]"""
 import os, re, sys, json, datetime, hashlib
 from autograph.connectors.apple._mac import REPO, DRY, TODAY, jxa, write, slug, run

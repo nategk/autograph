@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""iCloud finding aids from the Pi's icloud.db (no LLM, no file content, filenames/metadata only).
+"""iCloud finding aids from the catalog database icloud.db (no LLM, no file content, filenames/metadata only).
 Policy per top-level folder (JSON): map | docs | count | exclude
   map          -> files/<slug>.md      structure, sizes, types, date range
   docs         -> + recent document filenames
@@ -41,7 +41,7 @@ today = datetime.date.today().isoformat(); made = []
 def fm(top, tier, a):
     return (f'---\nid: icloud-{slug(top)}\ntitle: "iCloud: {top}"\ntype: reference\ntags: [icloud, files, finding-aid]\n'
             f'summary: "Where things are in iCloud Documents/{top}: {a["files"]} files, {gb(a["size"])}. Finding aid only; files stay in iCloud."\n'
-            f'source: icloud.db (Pi index of iCloud Drive), generated {today} by autograph run apple-icloud-drive\nupdated: {today}\nschema_version: 1\n---\n')
+            f'source: icloud.db (catalog of iCloud Drive), generated {today} by autograph run apple-icloud-drive\nupdated: {today}\nschema_version: 1\n---\n')
 def body(top, tier, a):
     b = [f"**Where:** iCloud Drive > Documents > {top if top != LOOSE else '(root)'}  \n**Size:** {a['files']} files, {gb(a['size'])}" + (f"  \n**Modified:** {a['lo'][:10]} to {a['hi'][:10]}" if a["lo"] else ""),
          "\n**Main file types:** " + ", ".join(f"{e} {n}" for e, n in a["ext"].most_common(6)), "\n## Subfolders (files, size, last modified)"]
@@ -50,7 +50,7 @@ def body(top, tier, a):
     if tier == "docs" and a["recent"]:
         b.append("\n## Most recently modified documents (path relative to Documents/)")
         b += [f"- {clean(p)} ({m[:10]})" for m, p in sorted(a["recent"], reverse=True)]
-    b.append("\nDeep search (Pi, locally): query `icloud.db` full-text index by file name. To open a file, use the path above in iCloud Drive; Claude Code on the Pi/Mac can fetch it.")
+    b.append("\nDeep search (where the index lives): query `icloud.db` full-text index by file name. To open a file, use the path above in iCloud Drive; Claude Code on a machine that has it can fetch it.")
     return "\n".join(b)
 lines_pub, counts = [], []
 for top, a in sorted(agg.items(), key=lambda kv: -kv[1]["size"]):

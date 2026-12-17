@@ -1,11 +1,14 @@
 """The layer rules, enforced. Imports only point down:
 
-    cli -> services | scheduler | sync | connectors -> core
+    cli -> services | scheduler | sync -> transport -> core
+    cli -> connectors -> core
 
   core        imports nothing else from autograph
-  connectors  import core, their own package and their vendor's shared code (connectors/<vendor>/*.py), never another vendor
+  transport   imports core only: the one place that knows transfer methods (rclone, rsync, ssh) and other machines
+  connectors  import core, their own package and their vendor's shared code (connectors/<vendor>/*.py), never another
+              vendor and never transport: a connector reads and writes local folders, and the setup moves them
   services    import core only; the hub reaches connectors through their manifests, the gateway knows nothing of tools
-  scheduler   imports core only;  sync imports core only
+  scheduler   imports core and transport;  sync imports core and transport
 """
 import ast, os, re
 from conftest import REPO
@@ -66,9 +69,33 @@ def test_imports_point_down():
             elif me == "services":
                 if them != "services" or imp.split(".")[2] != name.split(".")[2]:
                     bad.append((name, imp))                        # services never import connectors or each other
-            elif me in ("scheduler", "sync") and them != me:
+            elif me in ("scheduler", "sync") and them not in (me, "transport"):
+                bad.append((name, imp))
+            elif me == "transport" and them != me:
                 bad.append((name, imp))
     assert bad == []
+
+
+METHODS = re.compile(r"""["'](rclone|rsync|ssh|scp|sftp)["']|AUTOGRAPH_PI_|PI_HOST|/proc/meminfo|sched_setaffinity""")
+
+
+def test_only_transport_knows_methods_and_machines():
+    """No connector, service or core module calls a transfer program or assumes a particular machine."""
+    bad = []
+    for name, path, _ in modules():
+        if layer(name) in ("transport", "cli"):
+            continue
+        for i, line in enumerate(open(path, encoding="utf-8"), 1):
+            if METHODS.search(line):
+                bad.append(f"{name}:{i}: {line.strip()[:80]}")
+    assert bad == []
+
+
+def test_manifests_name_a_platform_not_a_machine():
+    for s in manifest.connectors():
+        assert s.get("platform") in manifest.PLATFORM, s.id
+        assert "runs_on" not in s.manifest, s.id
+        assert not re.search(r"\bPi\b|deploy/mac\b|AUTOGRAPH_PI", s.get("requires", "")), s.id
 
 
 def test_no_import_path_hacks():
@@ -103,7 +130,7 @@ def test_connector_ids_follow_their_folders():
 
 
 def test_mac_code_parses_as_python_3_9():
-    mac = ["core", "cli.py", "sync"] + [os.path.join("connectors", *s.package.split(".")[2:]) for s in manifest.connectors() if s.get("runs_on") == "mac"]
+    mac = ["core", "cli.py", "sync", "scheduler", "transport"] + [os.path.join("connectors", *s.package.split(".")[2:]) for s in manifest.connectors() if s.get("platform") == "macos"]
     for rel in mac:
         target = os.path.join(PKG, rel)
         files = [target] if target.endswith(".py") else [os.path.join(r, f) for r, _, fs in os.walk(target) for f in fs if f.endswith(".py")]

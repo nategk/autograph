@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""One scheduler for every recurring Autograph job. Cron calls `autograph jobs tick` once a minute; this reads _meta/jobs.toml, starts whatever is due
-(each job detached, with its own lock, timeout, nice level and log), records the result, and keeps _meta/sources.md up to date.
-No dependencies (python3 stdlib only).
+"""One scheduler for every recurring Autograph job, on every machine. Cron, systemd or launchd calls `autograph jobs tick`
+once a minute; this reads _meta/jobs.toml, starts whatever is due *on this machine* (each job detached, with its own lock,
+timeout, nice level and log), records the result, and keeps _meta/sources.md up to date.
+
+Which machine runs a job is its `host` (default: the file's `default_host`, else "server"); a machine knows its own name
+from AUTOGRAPH_HOST. Nothing here knows what a machine is or how files reach it: jobs that move files between machines
+call `autograph transfer` with a named location. No dependencies (python3 stdlib only; runs on Python 3.9 for macOS).
 
   autograph jobs tick [--at "YYYY-MM-DD HH:MM"] [--dry-run]   start due jobs (cron entry; --at/--dry-run for testing)
   autograph jobs list                                          every job: schedule, next run, last result
-  autograph jobs run NAME                                      run one job now, in the foreground
-  autograph jobs check                                         validate _meta/jobs.toml
+  autograph jobs run NAME [--here]                             run one job now, in the foreground
+  autograph jobs check                                         validate _meta/jobs.toml (and the @locations jobs use)
   autograph jobs sources                                       regenerate _meta/sources.md
 State (outside the repo): ~/.local/state/autograph/jobs/{status,logs,lock}/ ; override with AUTOGRAPH_JOBS_STATE. Config override: AUTOGRAPH_JOBS_CONF."""
-from autograph.core import settings
-import os, sys, re, json, time, fcntl, signal, subprocess, datetime, tomllib
-HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = settings.ROOT
+from autograph.core import settings, toml
+import os, sys, re, json, time, fcntl, shutil, signal, subprocess, datetime
+ROOT = settings.ROOT
 CONF = os.environ.get("AUTOGRAPH_JOBS_CONF", f"{ROOT}/_meta/jobs.toml")
 STATE = os.environ.get("AUTOGRAPH_JOBS_STATE", os.path.join(settings.STATE, "jobs"))
 NOTE = os.environ.get("AUTOGRAPH_JOBS_NOTE", f"{ROOT}/_meta/sources.md")
@@ -71,27 +75,46 @@ def describe(expr):
     return expr
 
 # ---------------- config ----------------
+GONE = {"external": "set host = \"<machine>\" instead", "schedule_text": "write the schedule as cron", "status_file": "jobs on other machines report through their own scheduler",
+        "log": "logs live in the state folder", "note": "put notes in `what`"}
+NAME = r"[a-z0-9][a-z0-9-]*"
 def load():
     if not os.path.exists(CONF): sys.exit(f"no jobs file at {CONF}: copy examples/jobs.toml there, or set AUTOGRAPH_DIR / AUTOGRAPH_JOBS_CONF")
-    with open(CONF, "rb") as f: raw = tomllib.load(f)
+    raw = toml.load(CONF); default_host = str(raw.get("default_host", "server")).strip().lower()
     jobs = []
     for name, j in raw.get("job", {}).items():
-        j = dict(j); j["name"] = name; j.setdefault("enabled", True); j.setdefault("external", False); j.setdefault("cwd", ROOT); j.setdefault("timeout", 3600)
+        j = dict(j); j["name"] = name; j.setdefault("enabled", True); j.setdefault("cwd", ROOT); j.setdefault("timeout", 3600)
         j.setdefault("nice", 0); j.setdefault("idle_io", False); j.setdefault("feed", name); j.setdefault("writes", ""); j.setdefault("what", "")
-        j["cron"] = Cron(j["schedule"]) if j.get("schedule") and not j.get("schedule_text") else None
+        j["host"] = str(j.get("host") or default_host).strip().lower(); j["here"] = j["host"] == settings.HOST
+        try: j["cron"] = Cron(j["schedule"]) if j.get("schedule") else None
+        except ValueError as e: j["cron"] = None; j["cron_error"] = str(e)
         jobs.append(j)
     return raw, jobs
-def validate(jobs):
+def validate(jobs, locations=True):
     errs, seen = [], set()
+    known = None
+    if locations:
+        try:
+            from autograph.transport import location
+            known = {h: location.names(host=h) for h in {j["host"] for j in jobs}}
+        except ValueError as e: errs.append(str(e))
     for j in jobs:
         n = j["name"]
-        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", n): errs.append(f"{n}: name must be lowercase letters, digits, dashes")
+        if not re.fullmatch(NAME, n): errs.append(f"{n}: name must be lowercase letters, digits, dashes")
         if n in seen: errs.append(f"{n}: duplicate")
         seen.add(n)
-        if not j["external"] and not j.get("command"): errs.append(f"{n}: missing command")
-        if not j["external"] and not j.get("schedule"): errs.append(f"{n}: missing schedule")
+        for k, why in GONE.items():
+            if k in j: errs.append(f"{n}: '{k}' is no longer used ({why})")
+        if not re.fullmatch(NAME, j["host"]): errs.append(f"{n}: host must be lowercase letters, digits, dashes")
+        if not j.get("command"): errs.append(f"{n}: missing command")
+        if not j.get("schedule"): errs.append(f"{n}: missing schedule")
+        if j.get("cron_error"): errs.append(f"{n}: schedule: {j['cron_error']}")
         if not j["writes"]: errs.append(f"{n}: missing 'writes' (where it lands)")
-        if not j["external"] and not os.path.isdir(j["cwd"]): errs.append(f"{n}: cwd {j['cwd']} does not exist")
+        if j["here"] and not os.path.isdir(j["cwd"]): errs.append(f"{n}: cwd {j['cwd']} does not exist")
+        if known is not None and j["enabled"]:                 # a paused job may name a location that is not set up yet
+            from autograph.transport import location
+            for ref in location.used_names(j.get("command", "")):
+                if ref not in known[j["host"]]: errs.append(f"{n}: uses @{ref}, which {settings.LOCATIONS} does not name for {j['host']}")
     return errs
 
 # ---------------- state ----------------
@@ -112,12 +135,13 @@ def exec_job(j):
     if prev.get("status") == "running": prev["status"] = "interrupted"; write_status(name, prev)   # a crashed runner left this behind
     start = DT.now(); st = {"name": name, "status": "running", "last_start": iso(start), "last_end": None, "rc": None, "secs": None, "history": prev.get("history", [])}
     write_status(name, st)
-    wrap = (["nice", "-n", str(j["nice"])] if j["nice"] else []) + (["ionice", "-c", "3"] if j["idle_io"] else [])
+    wrap = (["nice", "-n", str(j["nice"])] if j["nice"] else []) + (["ionice", "-c", "3"] if j["idle_io"] and shutil.which("ionice") else [])
+    env = dict(os.environ, **settings.exported())
     logp = _p("logs", name, "log")
     with open(logp, "w") as lf:
         lf.write(f"== {iso(start)} start: {j['command']}\n"); lf.flush()
         try:
-            p = subprocess.Popen(wrap + ["/bin/bash", "-c", j["command"]], cwd=j["cwd"], stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+            p = subprocess.Popen(wrap + ["/bin/bash", "-c", j["command"]], cwd=j["cwd"], env=env, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
             try: rc = p.wait(timeout=j["timeout"]); status = "ok" if rc == 0 else "fail"
             except subprocess.TimeoutExpired:
                 os.killpg(p.pid, signal.SIGTERM); time.sleep(10)
@@ -133,37 +157,29 @@ def exec_job(j):
     write_status(name, st); return rc
 
 def tick(at=None, dry=False):
-    raw, jobs = load(); errs = validate(jobs)
+    raw, jobs = load(); errs = validate(jobs, locations=False)
     if errs: print("jobs.toml problems:", *errs, sep="\n  "); return 2
     now = (at or DT.now()).replace(second=0, microsecond=0); due = []
     for j in jobs:
-        if j["external"] or not j["enabled"] or j["cron"] is None: continue
+        if not j["here"] or not j["enabled"] or j["cron"] is None: continue
         if j["cron"].matches(now): due.append(j["name"])
-    if dry: print(f"{now:%Y-%m-%d %H:%M} ({DAYS[(now.weekday()+1)%7]}): would start {due or 'nothing'}"); return 0
+    if dry: print(f"{now:%Y-%m-%d %H:%M} ({DAYS[(now.weekday()+1)%7]}) on {settings.HOST}: would start {due or 'nothing'}"); return 0
     for n in due:
-        subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "exec", n], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        subprocess.Popen(settings.command("jobs", "exec", n), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     return 0
 
 # ---------------- sources note ----------------
 def last_info(j):
-    """(when, status_word, detail) for a job; externals use a log/status file's modification time."""
-    if j["external"]:
-        p = os.path.expanduser(j.get("status_file") or j.get("log") or "")
-        if p and os.path.exists(p):
-            t = DT.fromtimestamp(os.path.getmtime(p)); detail = ""
-            if j.get("status_file"):
-                try: detail = open(p).read().strip().split("\n")[0][:90]
-                except Exception: pass
-            return t, "seen", detail
-        return None, "unknown", ""
+    """(when, status_word, detail) for a job. A job on another machine is recorded by that machine's scheduler."""
+    if not j["here"]: return None, "elsewhere", ""
     st = read_status(j["name"])
     if not st: return None, "never", ""
     t = DT.fromisoformat(st["last_start"]); return t, st["status"], f"rc={st['rc']}, {st['secs']}s" if st.get("secs") is not None else ""
 def stale(j, t, now):
-    if j["external"] or j["cron"] is None or t is None: return False
+    if not j["here"] or j["cron"] is None or t is None: return False
     nxt = j["cron"].next_after(t)
     return nxt is not None and now > nxt + TD(minutes=15 + (10 if (nxt - t) > TD(hours=3) else 0))
-ICON = {"ok": "✅", "fail": "⚠ failed", "timeout": "⚠ timed out", "running": "▶ running", "never": "· not run yet", "interrupted": "⚠ interrupted", "seen": "ℹ", "unknown": "?"}
+ICON = {"ok": "✅", "fail": "⚠ failed", "timeout": "⚠ timed out", "running": "▶ running", "never": "· not run yet", "interrupted": "⚠ interrupted", "elsewhere": "ℹ elsewhere"}
 def fmt_t(t, now):
     if t is None: return "—"
     return t.strftime("%a %b %-d %H:%M") if (now - t) < TD(days=6) else t.strftime("%b %-d %H:%M")
@@ -173,24 +189,21 @@ def build_note(raw, jobs, now=None):
     rows, problems = [], []
     for feed, js in feeds.items():
         for j in js:
-            t, status, detail = last_info(j); sched = (j.get("schedule_text") or describe(j.get("schedule", ""))) + ("" if j["external"] else f" (`{j['schedule']}`)")
-            flag = ICON.get(status, status); isstale = (not j["enabled"] is False) and stale(j, t, now)
+            t, status, detail = last_info(j); sched = f"{describe(j.get('schedule', ''))} (`{j.get('schedule', '')}`)"
+            flag = ICON.get(status, status); isstale = j["enabled"] and stale(j, t, now)
             if status in ("fail", "timeout", "interrupted"): problems.append(f"{j['name']} ({status})")
             elif isstale and status == "ok": flag = "⌛ overdue"; problems.append(f"{j['name']} (overdue)")
             if not j["enabled"]: flag = "paused"
             where = f"{fmt_t(t, now)}" + (f" · {detail}" if detail and status != "ok" else "")
-            tag = " *(runs elsewhere)*" if j["external"] else ""
-            rows.append(f"| {feed} | {j['name']}{tag} | {sched} | {j['writes']} | {where} | {flag} |")
-    mine = [j for j in jobs if not j["external"]]
-    body = (f"All {len(mine)} feed jobs run from one place: a single cron entry on the server calls `autograph jobs tick` every minute, which reads `_meta/jobs.toml` "
-            f"(one block per job: schedule, command, where it writes). Jobs marked *runs elsewhere* are listed for reference only. "
-            + (f"**Needs attention now: {'; '.join(problems)}.**" if problems else "**Nothing needs attention: every job last ran ok and none is overdue.**") + "\n\n"
-            "Run history starts at the consolidation on 2026-12-15: a job shows *not run yet* until its first scheduled run after that.\n\n"
-            "| Feed | Job | When it refreshes | Where it lands | Last run (Pi local time) | Status |\n|---|---|---|---|---|---|\n" + "\n".join(rows) + "\n")
-    ext = [j for j in jobs if j["external"] and j.get("note")]
-    if ext: body += "\n## Notes on jobs that run elsewhere\n" + "\n".join(f"- **{j['name']}**: {j['note']}" for j in ext) + "\n"
+            rows.append(f"| {feed} | {j['name']} | {j['host']} | {sched} | {j['writes']} | {where} | {flag} |")
+    mine = [j for j in jobs if j["here"]]
+    body = (f"Every feed job is a block in `_meta/jobs.toml` (schedule, command, where it writes, and which machine runs it). Each machine runs `autograph jobs tick` "
+            f"once a minute and starts only its own jobs; this note is written on {settings.HOST}, which runs {len(mine)} of the {len(jobs)} jobs. "
+            "Jobs on other machines show *elsewhere*: their last run is recorded on that machine (`autograph jobs list` there). "
+            + (f"**Needs attention now: {'; '.join(problems)}.**" if problems else "**Nothing here needs attention: every job on this machine last ran ok and none is overdue.**") + "\n\n"
+            f"| Feed | Job | Runs on | When it refreshes | Where it lands | Last run ({settings.HOST} local time) | Status |\n|---|---|---|---|---|---|---|\n" + "\n".join(rows) + "\n")
     body += ("\n## How to change a schedule or add a feed\n"
-             "1. Edit `_meta/jobs.toml` on the Pi (or in the repo); each job is a `[job.<name>]` block with `schedule` (5-field cron, Pi local time), `command`, `writes`, optional `timeout`, `nice`, `idle_io`, `feed`.\n"
+             "1. Edit `_meta/jobs.toml`; each job is a `[job.<name>]` block with `schedule` (5-field cron, the machine's local time), `command`, `writes`, and optional `host`, `timeout`, `nice`, `idle_io`, `feed`. Files that move between machines use `autograph transfer` with a name from `_meta/locations.toml`.\n"
              "2. Check it: `autograph jobs check`. It is picked up on the next minute; no crontab edit is needed.\n"
              "3. See everything: `autograph jobs list`; run one now: `autograph jobs run <name>`; logs: `~/.local/state/autograph/jobs/logs/<name>.log`.\n"
              "4. This note is regenerated every 30 minutes by the `sources-note` job; do not edit it by hand.\n")
@@ -200,7 +213,7 @@ def write_note():
     head = ("---\ntitle: Sources and refresh schedule\ntype: reference\ntags:\n- sources\n- schedule\n- ops\n"
             "summary: Every recurring feed into Autograph with when it refreshes, where it lands and when it last ran; generated from _meta/jobs.toml.\n"
             f"updated: {now:%Y-%m-%d}\npermalink: {settings.PROJECT}/meta/sources\n---\n")
-    gen = f"Generated {now:%Y-%m-%d %H:%M} Pi local time.\n\n"
+    gen = f"Generated {now:%Y-%m-%d %H:%M} {settings.HOST} local time.\n\n"
     old = open(NOTE, encoding="utf-8").read() if os.path.exists(NOTE) else ""
     prev_body = old.split("Generated ", 1)[-1].split("\n\n", 1)[-1] if "Generated " in old else None
     if prev_body == body: return False
@@ -209,8 +222,13 @@ def write_note():
 def cmd_list():
     raw, jobs = load(); now = DT.now()
     for j in jobs:
-        t, status, detail = last_info(j); nxt = j["cron"].next_after(now) if j["cron"] and j["enabled"] and not j["external"] else None
-        print(f"{j['name']:22} {(j.get('schedule_text') or j.get('schedule','')) [:18]:18} next {nxt:%a %m-%d %H:%M}" if nxt else f"{j['name']:22} {'(external)' if j['external'] else '(paused)':18} {'':23}", f"| last {fmt_t(t, now):16} {status:11} {detail}")
+        t, status, detail = last_info(j)
+        if not j["here"]: when = f"runs on {j['host']}"
+        elif not j["enabled"]: when = "(paused)"
+        else:
+            nxt = j["cron"].next_after(now) if j["cron"] else None
+            when = f"next {nxt:%a %m-%d %H:%M}" if nxt else "(no schedule)"
+        print(f"{j['name']:22} {j.get('schedule', '')[:18]:18} {when:23} | last {fmt_t(t, now):16} {status:11} {detail}")
 def main(argv):
     if not argv: print(__doc__); return 1
     c = argv[0]
@@ -221,11 +239,12 @@ def main(argv):
     if c == "exec": raw, jobs = load(); return exec_job(next(j for j in jobs if j["name"] == argv[1]))
     if c == "run":
         raw, jobs = load(); j = next((j for j in jobs if j["name"] == argv[1]), None)
-        if not j or j["external"]: print("no such runnable job"); return 2
+        if not j: print("no such job"); return 2
+        if not j["here"] and "--here" not in argv: print(f"{j['name']} runs on {j['host']}; this machine is {settings.HOST} (add --here to run it anyway)"); return 2
         rc = exec_job(j); print(f"{j['name']}: rc={rc}; log {_p('logs', j['name'], 'log')}"); return rc
     if c == "check":
         raw, jobs = load(); errs = validate(jobs)
-        print("OK: %d jobs (%d external)" % (len(jobs), sum(j["external"] for j in jobs)) if not errs else "\n".join(errs)); return 1 if errs else 0
+        print("OK: %d jobs, %d on this machine (%s)" % (len(jobs), sum(j["here"] for j in jobs), settings.HOST) if not errs else "\n".join(errs)); return 1 if errs else 0
     if c == "list": cmd_list(); return 0
     if c == "sources": print("note updated" if write_note() else "note unchanged"); return 0
     print(__doc__); return 1

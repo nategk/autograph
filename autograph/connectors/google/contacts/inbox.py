@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fallback for apps that can only write notes: drop a request note in inbox/contacts/ and the Pi (every 5 minutes) validates it with the SAME rules as the tools.
+"""Fallback for apps that can only write notes: drop a request note in inbox/contacts/ and the scheduled job validates it with the SAME rules as the tools.
 Format (strict; one key per line in the frontmatter, no other fields):
 ---
 action: add                  # or update

@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
-"""iMessage/SMS -> Autograph on the server. ONE WAY: Messages database (read-only) -> text files -> Pi.
+"""iMessage/SMS -> Markdown files, ONE WAY: Messages database (read-only) -> monthly text files -> an outbox folder.
 Nothing is ever written to the Messages database, Messages.app, or anywhere in ~/Library/Messages.
 
 Needs Full Disk Access for the python3 binary that runs it (see docs/mac-setup.md).
 Resumable: state keeps the last message ROWID done, so the multi-hour first backfill can stop and continue.
-Output on the server: ~/$AUTOGRAPH_PI_DIR/data/messages/<chat>--<id>/<YYYY>-<MM>.md  (gitignored, never pushed to GitHub, not mirrored to iCloud).
-Secrets: this job does NOT keep its own redaction list. It follows Autograph's universal vault filter (autograph/core/vault.py, `autograph vault`, triage log in
-_meta/vault-triage.md): after each upload the Pi runs that filter over exactly the files just copied, which replaces
-passwords, logins, card/account/ID numbers, PINs/codes and keys with [in Keychain: label · ref id] and queues the values for autograph/sync/vault_to_keychain.py.
-If the filter fails, the files are not marked as delivered and the next run retries (fail-closed). Values are never logged.
-Usage: autograph run apple-messages [--max-seconds N] [--no-upload] [--db PATH] [--stage DIR] [--state DIR]
-Test: --db a fixture chat.db with --no-upload."""
+Each run writes every monthly file that changed, plus _index.md, into the outbox (default AUTOGRAPH_SHARE/outbox/apple-messages).
+This connector does not know where the files go next: the setup's jobs.toml moves the outbox with `autograph transfer`
+to wherever `autograph run apple-messages ingest` runs (the same machine, or another one), and ingest files them under
+data/messages/ only if git ignores that folder, then applies the vault filter (fail-closed). Values are never logged.
+Usage: autograph run apple-messages export [--max-seconds N] [--outbox DIR] [--stage-only] [--db PATH] [--stage DIR] [--state DIR]
+Test: --db a fixture chat.db with --outbox a temporary folder."""
 from autograph.core import settings
-import shlex, os, sys, re, json, sqlite3, subprocess, datetime, hashlib, time, glob, argparse, shutil
+import os, sys, re, json, sqlite3, datetime, hashlib, time, glob, argparse, shutil
 
 HOME = os.path.expanduser("~")
 ap = argparse.ArgumentParser()
@@ -21,12 +20,10 @@ ap.add_argument("--state", default=os.path.join(settings.STATE, "messages"))
 ap.add_argument("--stage", default=os.path.join(settings.SHARE, "messages", "out"))
 ap.add_argument("--max-seconds", type=int, default=1500)
 ap.add_argument("--batch", type=int, default=5000)
-ap.add_argument("--no-upload", action="store_true")
+ap.add_argument("--outbox", default=os.path.join(settings.SHARE, "outbox", "apple-messages"))
+ap.add_argument("--stage-only", action="store_true", help="update the local copy but leave the outbox alone")
 ap.add_argument("--contacts", default=f"{HOME}/Library/Application Support/AddressBook")
 A = ap.parse_args()
-PI = settings.PI_HOST
-PI_DIR = f"{settings.PI_DIR}/data/messages"   # relative to the server home
-STATUS = ".local/state/messages-sync/status"   # on the Pi; shown in _meta/sources.md
 os.umask(0o077)
 os.makedirs(A.state, exist_ok=True); os.makedirs(A.stage, exist_ok=True)
 STATE_P = os.path.join(A.state, "state.json")
@@ -90,8 +87,7 @@ def main():
         msg = str(e)
         hint = (" Full Disk Access is not granted to this python3 binary yet: System Settings > Privacy & Security > Full Disk Access." if "authoriz" in msg or "not permitted" in msg or "unable to open" in msg else "")
         log("BLOCKED: cannot read the Messages database:", msg + "." + hint)
-        status(f"blocked {now()}: cannot read Messages DB (needs Full Disk Access for {sys.executable})")
-        return 0
+        return 1
     names = load_contacts()
     chat_cache = {}
     def chat_info(cid):
@@ -148,7 +144,7 @@ def main():
                     folder = os.path.basename(os.path.dirname(path)); ym = os.path.basename(path)[:-3]
                     f.write(f'---\ntitle: "Messages: {state["chats"][folder]["label"].replace(chr(34), chr(39))} {ym}"\ntype: log\ntags: [messages, imessage, mirror]\n'
                             f'summary: "Text messages with {state["chats"][folder]["label"].replace(chr(34), chr(39))} in {ym} (read-only copy from the Mac Messages database)"\n'
-                            f'source: "Mac Messages database, one-way copy; vault filter applied on the Pi"\n---\n# {state["chats"][folder]["label"]} - {ym}\n\n')
+                            f'source: "Messages database, one-way copy; vault filter applied on ingest"\n---\n# {state["chats"][folder]["label"]} - {ym}\n\n')
                 for _, line in sorted(items, key=lambda x: x[0]): f.write(line)
         state["last_rowid"] = ids[-1]
         save(state)
@@ -157,13 +153,12 @@ def main():
     save(state); write_index(state)
     pct = 100 * state["last_rowid"] // max(top, 1)
     summary = f"{'backfill ' + str(pct) + '%' if state['last_rowid'] < top else 'up to date'}; {state['total']} messages, {len(state['chats'])} chats; {done_this_run} new this run"
-    if not A.no_upload:
-        if not upload(state): status(f"upload failed {now()}: {summary}"); return 1
-        status(f"ok {now()}: {summary}")
+    if not A.stage_only:
+        n = deliver(state)
+        summary += f"; {n} file(s) in the outbox"
     log(summary)
     return 0
 
-def now(): return datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
 def save(state):
     tmp = STATE_P + ".tmp"; json.dump(state, open(tmp, "w")); os.replace(tmp, STATE_P)
 def write_index(state):
@@ -173,33 +168,16 @@ def write_index(state):
     for folder, c in rows: lines.append(f"| {c['label'].replace('|', '/')} | {folder} | {c['count']} | {c['first']} | {c['last']} |")
     open(os.path.join(A.stage, "_index.md"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
 
-def sh(cmd, **k): return subprocess.run(cmd, capture_output=True, text=True, timeout=k.pop("timeout", 180), **k)
-SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"]
-FILTER = f"{settings.PI_CMD} vault"
-def upload(state):
-    if not PI: log("upload skipped: set AUTOGRAPH_PI_HOST to the server's ssh destination"); return False
-    # Safety: refuse to copy texts unless the server's git will ignore them (otherwise git-sync would push them to GitHub).
-    r = sh(SSH + [PI, f"cd ~/{settings.PI_DIR} && git check-ignore -q data/messages/x.md && mkdir -p data/messages && chmod 700 data/messages"])
-    if r.returncode: log("upload refused: Pi cannot confirm data/messages/ is gitignored, or Pi unreachable:", r.stderr.strip()[:200]); return False
+def deliver(state):
+    """Copy every changed monthly file, and _index.md, into the outbox. Whatever moves the outbox on takes them from there."""
     files = sorted(set(state.get("pending", []) + ["_index.md"]))
-    for i in range(0, len(files), 300):
-        chunk = files[i:i + 300]
-        r = subprocess.run(["rsync", "-a", "--partial", "--files-from=-", "-e", "ssh -o BatchMode=yes -o ConnectTimeout=15", A.stage + "/", f"{PI}:{PI_DIR}/"],
-                           input="\n".join(chunk) + "\n", capture_output=True, text=True, timeout=7200)   # no --delete: the Pi copy is never pruned
-        if r.returncode: log("rsync failed:", r.stderr.strip()[:200]); return False
-        # the universal vault filter, on exactly the files just copied (fail-closed: not marked delivered unless it succeeds)
-        paths = " ".join(shlex.quote(f"data/messages/{f}") for f in chunk if f != "_index.md")
-        if paths:
-            r = sh(SSH + [PI, f"cd ~/{settings.PI_DIR} && {FILTER} scrub --apply {paths}"])
-            if r.returncode: log("vault filter failed on the Pi; will retry next run:", (r.stderr or r.stdout).strip()[:200]); return False
-            m = re.search(r"vault filter: (\d+) value", r.stdout)
-            if m and int(m.group(1)): log(f"vault filter: {m.group(1)} value(s) replaced with Keychain pointers (counts only)")
-    sh(SSH + [PI, f"{FILTER} triage"])
+    for rel in files:
+        src, dst = os.path.join(A.stage, rel), os.path.join(A.outbox, rel)
+        if not os.path.exists(src): continue
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(src, dst + ".tmp"); os.replace(dst + ".tmp", dst)   # never a half-written file under its real name
     state["pending"] = []; save(state)
-    return True
-def status(line):
-    if A.no_upload: return
-    sh(SSH + [PI, f"mkdir -p ~/{os.path.dirname(STATUS)} && echo {shlex.quote(line)} > ~/{STATUS}"])
+    return len(files)
 
 if __name__ == "__main__":
     sys.exit(main())

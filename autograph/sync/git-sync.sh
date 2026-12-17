@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Two-way git sync for the data folder (AUTOGRAPH_DIR), the same on the server and the Mac. Run it as `autograph sync git`.
+# Two-way git sync for the data folder (AUTOGRAPH_DIR), the same on every machine. Run it as `autograph sync git`.
 # Order: vault filter (fail-closed: nothing is committed if it fails) -> commit -> pull --rebase -> push. Never force-pushes;
 # on a conflict it aborts the rebase and leaves the folder for you to resolve.
 set -u

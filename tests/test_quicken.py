@@ -162,3 +162,12 @@ def test_tools(tmp_path, monkeypatch):
     assert bad["isError"]
     sp = json.loads(mcp.call(defs["quicken_spending"], tools.HANDLERS["quicken_spending"], {"since": "2026-11-01", "until": "2026-11-30"})["content"][0]["text"])
     assert any(r["category"] == "Food:Groceries" for r in sp["results"])
+
+
+def test_backups_read_only_local_folders(tmp_path, monkeypatch, capsys):
+    kept = tmp_path / "kept"; kept.mkdir()
+    monkeypatch.setattr(backups, "ARCHIVE", kept)
+    monkeypatch.delenv("AUTOGRAPH_QUICKEN_BACKUPS", raising=False)
+    assert backups.main() == 0                                   # a transfer filled the archive; nothing to copy here
+    monkeypatch.setenv("AUTOGRAPH_QUICKEN_BACKUPS", "remote:Quicken")
+    assert backups.main() == 1 and "autograph transfer" in capsys.readouterr().err

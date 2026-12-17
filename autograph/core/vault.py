@@ -3,11 +3,11 @@
 Financial, health and personal information is fine in the notes. What is NOT: things normally kept in a password vault: passwords, logins, card numbers,
 bank account / routing numbers, SSN / passport / licence numbers, PINs and access codes, API keys, private keys.
 Each such value is replaced in the note by a pointer  [in Keychain: <label>]  and queued (value kept only in ~/.local/share/autograph/vault/, mode 600, never in
-the repo, never synced to iCloud) for the Mac job to check Apple Keychain and save it there if it is not already. Uncertain matches are HELD for the owner to triage.
+the repo, never synced to iCloud) for `autograph sync keychain` (macOS) to check Apple Keychain and save it there if it is not already. Uncertain matches are HELD for the owner to triage.
 _meta/vault-triage.md lists what is waiting / held (never the values).
 
   autograph vault scrub [--apply] [--all | --changed] [paths...]   find (and with --apply remove) vault-class values; default is a dry run over everything
-  autograph vault export-pending                                   JSON lines of items waiting to be saved to Keychain (values included; used by the Mac job over ssh)
+  autograph vault export-pending                                   JSON lines of items waiting to be saved to Keychain (values included; read by `autograph sync keychain`, locally or over ssh)
   autograph vault ack ID... --status saved|exists|held [--reason T]  Mac job reports back; values of saved/exists items are erased from the queue
   autograph vault triage                                           rewrite _meta/vault-triage.md      autograph vault status
 Fail-closed: callers (git-sync, iCloud sync) do not commit/mirror if this errors."""
@@ -187,17 +187,17 @@ def write_triage():
             out.append(f"- **ref `{i['id'][:6]}`** · {i['kind']} · {'GUESS' if i['status'] == 'held' and not i.get('acked') else 'matched by rule'} · found {i['found']}" + (f" · {i['reason']}" if i.get("reason") else ""))
             for r in i.get("refs", [{"source": s, "line": "?", "rule": "", "context": ""} for s in i["sources"]])[:2]:
                 out.append(f"  - `{r['source']}` line {r['line']}: {r['rule']}" + (f" · context: “{r['context']}”" if r.get("context") else ""))
-        if len(items) > cap: out.append(f"- … and {len(items) - cap} more (all are in the private queue on the Pi; `autograph vault status`)")
+        if len(items) > cap: out.append(f"- … and {len(items) - cap} more (all are in the private queue; `autograph vault status`)")
         return "\n".join(out) or "- none"
     try: eph = json.load(open(f"{VAULT}/ephemeral.json"))
     except Exception: eph = {"total": 0}
     head = ("---\ntitle: Vault triage\ntype: log\ntags:\n- vault\n- keychain\nsummary: Passwords, card and account numbers found in notes: what was redacted and queued for Apple Keychain, what was only guessed and held for triage, and what was saved. References only, never the values.\n"
             f"updated: {datetime.date.today().isoformat()}\n---\n")
-    body = ("The universal vault filter replaces passwords, logins, card/account/ID numbers, PINs, access codes and keys with `[in Keychain: <label> · ref <id>]` and keeps the value only on the Pi (private, outside the repo). "
+    body = ("The universal vault filter replaces passwords, logins, card/account/ID numbers, PINs, access codes and keys with `[in Keychain: <label> · ref <id>]` and keeps the value only in a private queue outside the repo. "
             "The Mac job (`mac/vault_to_keychain.py`) checks Apple Keychain first and saves what is missing. **Each ref below says where the value was, which rule recognised it, and shows the surrounding text with the value masked (▮▮▮). No values appear in this note.** "
             f"One-time verification codes (SMS/email login codes) are removed from the text too but never queued, since they expire in minutes: {eph.get('total', 0)} so far.\n\n"
-            f"## Guesses held for triage ({len(by('held'))})\nUnlabeled look-alikes: the note was NOT changed. Decide whether each is a real secret (then save it to Keychain yourself and tell the Pi to drop it, or remove it from the note).\n{summary(by('held'))}\n{sec(by('held'), 30)}\n\n"
-            f"## Redacted, waiting for the Mac job ({len(by('pending'))})\n{summary(by('pending'))}\n{sec(by('pending'), 40)}\n\n"
+            f"## Guesses held for triage ({len(by('held'))})\nUnlabeled look-alikes: the note was NOT changed. Decide whether each is a real secret (then save it to Keychain yourself and drop it with `autograph vault`, or remove it from the note).\n{summary(by('held'))}\n{sec(by('held'), 30)}\n\n"
+            f"## Redacted, waiting for the Keychain bridge ({len(by('pending'))})\n{summary(by('pending'))}\n{sec(by('pending'), 40)}\n\n"
             f"## Done ({len(by('saved'))} saved to Keychain, {len(by('exists'))} already there)\nValues for these are erased from the queue; the pointer stays in the note. Also set aside: {len(by('ephemeral'))} one-time codes found before the rule existed, {len(by('ignored'))} promo/order codes put back in the text.\n")
     os.makedirs(os.path.dirname(TRIAGE), exist_ok=True)
     open(TRIAGE + ".tmp", "w", encoding="utf-8").write(head + body); os.replace(TRIAGE + ".tmp", TRIAGE)

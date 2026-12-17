@@ -1,13 +1,18 @@
 # Every recurring Autograph job, in one place. Copy to <your data folder>/_meta/jobs.toml.
-# One cron line runs `autograph jobs tick` every minute; it starts whatever is due here. Edit a block and it is picked up
-# on the next minute, no crontab editing. Validate with:  autograph jobs check
+# Every machine runs the same scheduler: one cron line, systemd timer or launchd agent calls `autograph jobs tick`
+# every minute, and each machine starts only the jobs whose `host` is its own name (AUTOGRAPH_HOST). Edit a block and
+# it is picked up on the next minute, everywhere. Validate with:  autograph jobs check
 #
-# Fields: schedule = 5-field cron in local time · command = run with /bin/bash -c in `cwd` (default: your data folder)
-#         writes = where it lands (shown in _meta/sources.md) · feed = grouping name · timeout = seconds (default 3600)
-#         nice = priority (default 0) · idle_io = true for idle disk priority · enabled = false pauses a job
-#         external = true lists a job that runs elsewhere, e.g. on the Mac (never started here); optional status_file / log,
-#         schedule_text, note.
-# Logs: ~/.local/state/autograph/jobs/logs/<job>.log
+# Fields: schedule = 5-field cron in the machine's local time · command = run with /bin/bash -c in `cwd` (default: your
+#         data folder), with AUTOGRAPH_DIR, AUTOGRAPH_SHARE and the other settings in its environment
+#         host = which machine runs it (default: default_host below) · writes = where it lands (shown in _meta/sources.md)
+#         feed = grouping name · timeout = seconds (default 3600) · nice = priority (default 0)
+#         idle_io = true for idle disk priority (where ionice exists) · enabled = false pauses a job
+# Files that move between machines go through `autograph transfer` with a name from _meta/locations.toml (@name), so
+# no job, and no connector, says how a machine is reached.
+# Logs: ~/.local/state/autograph/jobs/logs/<job>.log on the machine that ran it.
+
+default_host = "server"
 
 # ---------- keeping the data folder in sync ----------
 [job.git-sync]
@@ -17,15 +22,15 @@ command = "autograph sync git"
 writes = "your private data repo (scans for secrets, commits, pulls, pushes)"
 timeout = 600
 
-[job.icloud-sync]
-feed = "Autograph and iCloud Drive"
+[job.mirror]
+feed = "Phone mirror"
 schedule = "*/5 * * * *"
-command = "autograph sync icloud"
-writes = "iCloud Drive > Documents/Autograph (two-way markdown mirror)"
+command = "autograph sync mirror"
+writes = "@mirror (a two-way Markdown mirror, for example iCloud Drive > Documents/Autograph)"
 timeout = 2400
 nice = 19
 idle_io = true
-enabled = false            # needs an rclone remote named iCloud
+enabled = false            # add a `mirror` location to _meta/locations.toml first
 
 [job.sources-note]
 feed = "Sources note"
@@ -80,24 +85,37 @@ writes = "places/ and data/places/"
 timeout = 3600
 enabled = false            # needs Playwright
 
-# ---------- runs on the Mac, listed here so the overview shows them ----------
-[job.apple-notes]
-feed = "Apple Notes"
-external = true
-schedule_text = "every 30 min on the Mac"
-writes = "notes-apple/"
-note = "launchd agent installed by deploy/mac/install.sh (job: apple)"
+[job.quicken]
+feed = "Quicken"
+schedule = "15 * * * *"
+command = "autograph transfer copy @quicken-backups \"$AUTOGRAPH_SHARE/quicken/backups\" --ignore-existing --include '*.quickenbackup' --include '*.zip' && autograph run quicken"
+writes = "AUTOGRAPH_SHARE/quicken/backups (every Quicken backup kept; nothing in the data folder)"
+timeout = 900
+enabled = false            # add a `quicken-backups` location, then check with `autograph run quicken probe`
 
-[job.apple-reminders]
-feed = "Apple Reminders"
-external = true
-schedule_text = "every 30 min on the Mac"
-writes = "tasks/"
-note = "launchd agent installed by deploy/mac/install.sh (job: apple)"
-
-[job.apple-messages]
+[job.apple-messages-ingest]
 feed = "Apple Messages"
-external = true
-schedule_text = "every 15 min on the Mac"
-writes = "data/messages/ on the server (git-ignored)"
-note = "launchd agent installed by deploy/mac/install.sh (job: messages)"
+schedule = "5-59/15 * * * *"
+command = "autograph run apple-messages ingest && autograph run apple-messages index"
+writes = "data/messages/ (git-ignored) and the private search index"
+timeout = 1800
+enabled = false            # needs data/messages/ in the data folder's .gitignore
+
+# ---------- jobs for a Mac: start the scheduler there with AUTOGRAPH_HOST=mac (deploy/macos/install.sh) ----------
+[job.apple]
+feed = "Apple Notes and Reminders"
+host = "mac"
+schedule = "*/30 * * * *"
+command = "autograph sync git; autograph run apple-notes; autograph run apple-reminders; autograph sync git"
+writes = "notes-apple/ and tasks/ (committed and pushed by the git sync, which runs the vault filter first)"
+timeout = 1500
+enabled = false
+
+[job.apple-messages-export]
+feed = "Apple Messages"
+host = "mac"
+schedule = "*/15 * * * *"
+command = "autograph run apple-messages export && autograph transfer copy \"$AUTOGRAPH_SHARE/outbox/apple-messages\" @server-inbox/apple-messages --move"
+writes = "@server-inbox/apple-messages (filed by apple-messages-ingest; never the data folder directly)"
+timeout = 1800
+enabled = false            # grant Full Disk Access to the Python that runs the scheduler; add a `server-inbox` location

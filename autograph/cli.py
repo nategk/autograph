@@ -1,11 +1,12 @@
 """autograph: one command for every part of the framework.
 
-  autograph connectors [--check]           list connectors by type, with where they run and their access label
+  autograph connectors [--check]           list connectors by type, with the platform they need and their access label
   autograph run CONNECTOR [SCRIPT] [ARGS...]  run a connector (its main module, or a named script from its connector.toml)
   autograph jobs tick|list|run|check|sources   the scheduler (cron or launchd calls `autograph jobs tick` once a minute)
   autograph vault scrub|status|triage|...  the vault filter
   autograph index                          rebuild every folder's _index.md
-  autograph sync git|icloud|keychain       GitHub sync, iCloud Drive mirror, Mac Keychain bridge
+  autograph sync git|mirror|keychain       git sync, two-way Markdown mirror (e.g. iCloud Drive), Apple Keychain bridge
+  autograph transfer copy|serve|locations  move files between named locations (_meta/locations.toml)
   autograph gateway serve|enroll|status    the internet-facing passkey OAuth gateway (needs the [server] extra)
   autograph hub serve                      the MCP hub on loopback: notes tools plus connector tools (needs [server])
   autograph config                         show the settings in effect (never prints secrets; none are kept here)
@@ -29,7 +30,7 @@ def _module(name, args, prog=None):
 
 def cmd_connectors(args):
     from autograph.core import manifest
-    rows = [(s.get("type", "?"), s.id, s.get("runs_on", "?"), s.get("access", "?"), s.get("status", "?"), s.get("brings_in", "")) for s in manifest.connectors()]
+    rows = [(s.get("type", "?"), s.id, s.get("platform", "?"), s.get("access", "?"), s.get("status", "?"), s.get("brings_in", "")) for s in manifest.connectors()]
     if "--check" in args:
         bad = [(s.id or s.folder, p) for s in manifest.connectors() for p in manifest.problems(s)]
         for sid, p in bad:
@@ -37,9 +38,9 @@ def cmd_connectors(args):
         print("connectors: OK" if not bad else f"connectors: {len(bad)} problem(s)")
         return 1 if bad else 0
     w = max([len("CONNECTOR")] + [len(r[1]) for r in rows])
-    print(f"{'TYPE':9}  {'CONNECTOR':{w}}  RUNS ON  ACCESS      STATUS          BRINGS IN")
+    print(f"{'TYPE':9}  {'CONNECTOR':{w}}  PLATFORM  ACCESS      STATUS          BRINGS IN")
     for t, n, on, acc, st, b in rows:
-        print(f"{t:9}  {n:{w}}  {on:7}  {acc:10}  {st:14}  {b}")
+        print(f"{t:9}  {n:{w}}  {on:8}  {acc:10}  {st:14}  {b}")
     return 0
 
 
@@ -89,16 +90,16 @@ def cmd_sync(args):
         from autograph.core import settings
         env = dict(os.environ, AUTOGRAPH_PYTHON=sys.executable, AUTOGRAPH_CODE=settings.CODE, AUTOGRAPH_BOOT=settings.BOOT)
         os.execve("/bin/bash", ["/bin/bash", os.path.join(PKG, "sync", "git-sync.sh")] + rest, env)
-    if what == ["icloud"]:
-        return _module("autograph.sync.icloud_sync", rest, prog="autograph sync icloud")
+    if what == ["mirror"]:
+        return _module("autograph.sync.mirror", rest, prog="autograph sync mirror")
     if what == ["keychain"]:
         return _module("autograph.sync.vault_to_keychain", rest, prog="autograph sync keychain")
-    sys.exit("usage: autograph sync git|icloud|keychain")
+    sys.exit("usage: autograph sync git|mirror|keychain")
 
 
 def cmd_config(_):
     from autograph.core import settings
-    for k in ("ROOT", "OWNER", "PROJECT", "TZ", "STATE", "SHARE", "CONFIG", "INBOX", "PI_HOST", "PI_DIR", "PI_CMD", "ICLOUD_FOLDER", "KEYCHAIN_PREFIX", "CODE"):
+    for k in ("ROOT", "OWNER", "PROJECT", "TZ", "STATE", "SHARE", "CONFIG", "INBOX", "HOST", "LOCATIONS", "ICLOUD_FOLDER", "KEYCHAIN_PREFIX", "CODE"):
         print(f"{k:16} {getattr(settings, k, '')}")
     return 0
 
@@ -113,6 +114,9 @@ def main(argv=None):
     simple = {"jobs": "autograph.scheduler.runner", "vault": "autograph.core.vault", "index": "autograph.core.indexes"}
     if c in simple:
         return _module(simple[c], rest, prog=f"autograph {c}")
+    if c == "transfer":
+        from autograph.transport.command import main as transfer
+        return transfer(rest)
     handlers = {"connectors": cmd_connectors, "run": cmd_run, "gateway": cmd_gateway, "hub": cmd_hub, "sync": cmd_sync, "config": cmd_config}
     if c in handlers:
         return handlers[c](rest)

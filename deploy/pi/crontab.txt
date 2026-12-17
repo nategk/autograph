@@ -1,3 +1,0 @@
-# The only cron line Autograph needs. Every schedule lives in <data folder>/_meta/jobs.toml.
-# Install with `crontab -e` and paste the line below (adjust the venv path if yours differs).
-* * * * * $HOME/.venvs/autograph/bin/autograph jobs tick >/dev/null 2>&1

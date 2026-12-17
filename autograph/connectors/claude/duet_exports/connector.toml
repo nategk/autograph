@@ -2,7 +2,7 @@
 name = "claude-duet-exports"
 title = "Claude Duet exports"
 type = "chats"          # what kind of data: groups connectors in `autograph connectors`
-runs_on = "pi"          # pi | mac
+platform = "any"          # what the code needs: any | macos
 access = "read"   # read: never changes the source
 status = "stable"          # stable | needs-external | planned
 brings_in = "Claude Duet notes and exports"

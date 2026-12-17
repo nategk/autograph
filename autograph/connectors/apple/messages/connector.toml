@@ -2,15 +2,16 @@
 name = "apple-messages"
 title = "Apple Messages"
 type = "messages"          # what kind of data: groups connectors in `autograph connectors`
-runs_on = "mac"          # pi | mac
+platform = "macos"          # what the code needs: any | macos (export reads the Messages database; ingest and index run anywhere)
 access = "read"   # read: never changes the source
 status = "stable"          # stable | needs-external | planned
-brings_in = "iMessage and SMS: the Mac copies them to the server, which keeps the only index"
+brings_in = "iMessage and SMS: export writes monthly files to an outbox, ingest files them in git-ignored data/messages/, index makes them searchable"
 writes = ["data/messages/ (git-ignored)"]   # what it owns in the data folder
-main = "sync"          # module run by `autograph run apple-messages`
+main = "export"          # module run by `autograph run apple-messages`
 tools = "tools"          # module with TOOLS and HANDLERS, served by the hub (autograph/core/mcp.py)
-requires = "macOS with Full Disk Access for the agent's python3; ssh to the server (AUTOGRAPH_PI_HOST). `index` runs on the server."
+requires = "export: macOS with Full Disk Access for the python3 that runs the scheduler. ingest: git must ignore data/messages/."
 
 [scripts]   # autograph run apple-messages <script> [args]
-sync = "sync"
+export = "export"
+ingest = "ingest"
 index = "index"

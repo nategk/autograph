@@ -1,5 +1,15 @@
 #!/usr/bin/python3
-"""Read-only iCloud Documents -> private, resumable SQLite full-text index."""
+"""Read-only iCloud Drive documents -> private, resumable SQLite full-text index.
+
+The catalog (AUTOGRAPH_ICLOUD_DB) lists the files; --source says where to read them, and is all this connector knows
+about how it reaches them:
+  a folder              iCloud Drive's own folder on a Mac, a mounted drive, or any local copy
+  http+unix://SOCKET    files served over a private socket, as `autograph transfer serve` provides for rclone
+Typical commands (the setup's jobs.toml or service unit picks one; the method lives in _meta/locations.toml):
+  autograph run apple-icloud-drive index --source "$HOME/Library/Mobile Documents/com~apple~CloudDocs"
+  autograph transfer serve @icloud-documents -- autograph run apple-icloud-drive index --source {}
+Resource limits belong to the service that runs it (see deploy/linux/autograph-icloud-index.service);
+AUTOGRAPH_ICLOUD_INDEX_MEMORY (MiB) optionally caps this process's address space."""
 from autograph.core import settings
 import concurrent.futures as cf
 import contextlib
@@ -15,7 +25,6 @@ import resource
 import shutil
 import socket
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import time
@@ -103,58 +112,61 @@ def report(c,phase):
     out.replace(STATE/'progress.json')
     print(json.dumps(d),flush=True)
 
-@contextlib.contextmanager
-def transport():
-    # Only this rclone instance can use 1792 MiB. After launching it, drop
-    # both Python limits permanently. All downloader threads share those 896 MiB.
-    addr=STATE/'source.sock'
-    addr.unlink(missing_ok=True)
-    p=subprocess.Popen(['/usr/bin/rclone','serve','http','iCloud:Documents',
-         '--addr','unix://'+str(addr),'--read-only','--vfs-cache-mode','off',
-         '--dir-cache-time','1s','--buffer-size','128k','--vfs-read-chunk-size','8M',
-         '--vfs-read-chunk-size-limit','32M','--vfs-read-chunk-streams','0',
-         '--retries','2','--low-level-retries','3','--timeout','75s','--log-level','ERROR'],
-         stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL)
-    resource.setrlimit(resource.RLIMIT_AS,(896*M,896*M))
-    try:
-        for _ in range(300):
-            if p.poll() is not None: raise RuntimeError('source unavailable')
-            if addr.exists(): break
-            time.sleep(.1)
-        else: raise RuntimeError('source startup timeout')
-        yield addr,p
-    finally:
-        p.terminate()
-        try: p.wait(timeout=6)
-        except subprocess.TimeoutExpired: p.kill(); p.wait()
-        addr.unlink(missing_ok=True)
-
 class Skip(Exception): pass
 
-def fetch(row,addr,tmp=STATE):
+class Source:
+    """Where the document bytes come from: a local folder, or an HTTP server on a Unix socket."""
+    def __init__(self,spec):
+        self.spec=spec
+        self.socket=spec[len('http+unix://'):] if spec.startswith('http+unix://') else None
+        self.root=None if self.socket else Path(os.path.expanduser(spec))
+        if not self.alive(): raise RuntimeError('source unavailable: '+spec)
+    def alive(self):
+        return Path(self.socket).exists() if self.socket else self.root.is_dir()
+
+def _same_mtime(row,stamp):
+    return int(stamp)==int(dt.datetime.fromisoformat(row['modified']).timestamp())
+
+def fetch(row,src,tmp=STATE):
     path=row['path']
     if any(x in ('','.','..') for x in path.split('/')) or path.startswith(MIRROR+'/'):
         raise Skip('invalid-path')
     size=row['size']
     if size>512*M: raise Skip('size-limit')
+    if not row['modified']: raise Skip('missing-mtime')
     digest=hashlib.sha256()
     file=tempfile.TemporaryFile(dir=tmp)
     try:
+        if src.socket is None:
+            p=src.root/path
+            if not p.is_file() or p.is_symlink(): raise Skip('missing')
+            before=p.stat()
+            if before.st_size!=size: raise Skip('size-mismatch')
+            if not _same_mtime(row,before.st_mtime): raise Skip('mtime-mismatch')
+            with open(p,'rb') as f:
+                while data:=f.read(256*1024):
+                    file.write(data); digest.update(data)
+                    if file.tell()>size: raise Skip('excess-bytes')
+            after=p.stat()
+            if file.tell()!=size: raise Skip('short-read')
+            if (after.st_size,after.st_mtime)!=(before.st_size,before.st_mtime): raise Skip('changed-while-reading')
+            file.seek(0)
+            return file,digest.hexdigest()
         for method in ('GET','HEAD'):
-            # Expire rclone's one-second directory listing before checking again.
+            # Expire the server's one-second directory listing before checking again.
             if method=='HEAD': time.sleep(1.15)
             conn=http.client.HTTPConnection('localhost',timeout=100)
             conn.sock=socket.socket(socket.AF_UNIX)
             conn.sock.settimeout(100)
             try:
-                conn.sock.connect(str(addr))
+                conn.sock.connect(src.socket)
                 conn.request(method,'/'+quote(path,safe='/'),headers={'Connection':'close'})
                 with conn.getresponse() as res:
                     if res.status!=200: raise Skip('http-'+str(res.status))
                     if res.getheader('Content-Length')!=str(size): raise Skip('size-mismatch')
                     stamp=res.getheader('Last-Modified')
-                    if not stamp or not row['modified']: raise Skip('missing-mtime')
-                    if int(email.utils.parsedate_to_datetime(stamp).timestamp())!=int(dt.datetime.fromisoformat(row['modified']).timestamp()):
+                    if not stamp: raise Skip('missing-mtime')
+                    if not _same_mtime(row,email.utils.parsedate_to_datetime(stamp).timestamp()):
                         raise Skip('mtime-mismatch')
                     if method=='GET':
                         while data:=res.read(256*1024):
@@ -194,7 +206,7 @@ def fail(c,row,exc):
         c.execute("""UPDATE docs SET status='retry',reason=?,attempts=?,checked=unixepoch(),
                      retry=unixepoch()+? WHERE path=?""",(reason,n,wait,row['path']))
 
-def work(c,addr,p):
+def work(c,src):
     pending=c.execute("""SELECT path,modified,size,ext,attempts,priority FROM docs
         WHERE status IN ('pending','retry') AND retry<=unixepoch()
         ORDER BY priority,modified DESC,path""").fetchall()
@@ -205,13 +217,13 @@ def work(c,addr,p):
     start=updated
     with cf.ThreadPoolExecutor(max_workers=8) as pool:
         while active or idx<len(pending):
-            if p.poll() is not None: raise RuntimeError('source exited')
+            if not src.alive(): raise RuntimeError('source went away')
             if shutil.disk_usage(STATE).free<8*1024**3: raise RuntimeError('disk reserve')
             if time.monotonic()-start>3*3600 and not active: break
             while len(active)<8 and idx<len(pending) and time.monotonic()-start<=3*3600:
                 row=pending[idx]
                 if active and (row['size']>32*M or any(r['size']>32*M for r in active.values())): break
-                active[pool.submit(fetch,row,addr)]=row
+                active[pool.submit(fetch,row,src)]=row
                 idx+=1
             if not active: break
             finished,_=cf.wait(active,timeout=10,return_when=cf.FIRST_COMPLETED)
@@ -233,14 +245,17 @@ def work(c,addr,p):
                 report(c,'indexing'); updated=time.monotonic()
     return 'checkpoint' if idx<len(pending) else 'caught_up'
 
-def main():
+def main(argv=None):
+    import argparse
+    ap=argparse.ArgumentParser(prog='autograph run apple-icloud-drive index')
+    ap.add_argument('--source',default=os.environ.get('AUTOGRAPH_ICLOUD_SOURCE'),
+                    help='a folder, or http+unix://SOCKET (default AUTOGRAPH_ICLOUD_SOURCE)')
+    a=ap.parse_args(argv)
+    if not a.source: sys.exit('index: say where the documents are with --source or AUTOGRAPH_ICLOUD_SOURCE (see this module\'s docstring)')
     os.umask(0o077)
-    os.sched_setaffinity(0,{2,3})
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
-    resource.setrlimit(resource.RLIMIT_AS,(1792*M,1792*M))
-    ram=int(Path('/proc/meminfo').read_text().split()[1])
-    if ram<2*3584*1024 or os.cpu_count()<4 or len(os.sched_getaffinity(0))>2:
-        raise RuntimeError('resource envelope changed')
+    cap=os.environ.get('AUTOGRAPH_ICLOUD_INDEX_MEMORY')
+    if cap: resource.setrlimit(resource.RLIMIT_AS,(int(cap)*M,int(cap)*M))
     STATE.mkdir(mode=0o700,parents=True,exist_ok=True)
     lock=open(STATE/'worker.lock','a')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -250,8 +265,7 @@ def main():
             report(c,'caught_up')
             return
         report(c,'starting')
-        with transport() as (addr,p):
-            result=work(c,addr,p)
+        result=work(c,Source(a.source))
         report(c,result)
         if result=='checkpoint': sys.exit(75)
 

@@ -27,7 +27,7 @@ jobs:
       - run: bin/autograph connectors --check
 
   mac-python:
-    # The Mac runs the core, the CLI, sync and the Apple connectors on macOS's system Python 3.9, straight from a checkout.
+    # A Mac runs the core, the CLI, the scheduler, transport, sync and the Apple connectors on macOS's system Python 3.9, straight from a checkout.
     # uv supplies 3.9 because setup-python no longer ships it for current runners.
     runs-on: ubuntu-latest
     steps:
@@ -36,7 +36,7 @@ jobs:
       - run: uv python install 3.9
       - run: |
           PY="$(uv python find 3.9)"
-          "$PY" -m compileall -q autograph/__init__.py autograph/__main__.py autograph/cli.py autograph/core autograph/sync autograph/connectors/apple
+          "$PY" -m compileall -q autograph/__init__.py autograph/__main__.py autograph/cli.py autograph/core autograph/scheduler autograph/transport autograph/sync autograph/connectors/apple
           AUTOGRAPH_PYTHON="$PY" bin/autograph connectors --check
 
   secrets:

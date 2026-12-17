@@ -211,7 +211,7 @@ async def revoke(request: Request):
     if row: c.execute("UPDATE tokens SET revoked=1 WHERE family=?", (row["family"],)); c.commit()
     return Response(status_code=200)
 
-# ---------- passkey enrollment (needs one-time code made on the Pi) ----------
+# ---------- passkey enrollment (needs one-time code made with `autograph gateway enroll` on the server) ----------
 def _enroll_ok(c, code):
     r = c.execute("SELECT * FROM enroll WHERE hash=?", (h(code or ""),)).fetchone()
     return r if r and r["expires"] >= now() and r["attempts"] < 5 else None
