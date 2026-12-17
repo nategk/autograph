@@ -66,6 +66,7 @@ update, move or send, always through checked writes. No connector permanently de
 | contacts | `google-contacts` | server | read-write | Contacts mirror; checked adds and updates; contact tools |
 | files | `apple-icloud-drive` | server | read | Document text index and folder finding aids; file tools |
 | films | `letterboxd` | server | read | Films, ratings, watchlist, reviews |
+| finance | `quicken` | server | read | Quicken for Mac accounts, transactions, categories and payees from its automatic backups, kept outside the data folder; finance tools |
 | messages | `apple-messages` | Mac copies, server indexes | read | iMessage and SMS, index kept on the server only; message tools |
 | music | `spotify` | server | read | Plays, playlists, liked songs, history |
 | notes | `apple-notes` | Mac | read | Notes, one-way mirror |

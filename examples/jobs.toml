@@ -101,3 +101,11 @@ external = true
 schedule_text = "every 15 min on the Mac"
 writes = "data/messages/ on the server (git-ignored)"
 note = "launchd agent installed by deploy/mac/install.sh (job: messages)"
+
+[job.quicken]
+feed = "Quicken"
+schedule = "15 * * * *"
+command = "autograph run quicken"
+writes = "AUTOGRAPH_SHARE/quicken/backups (every Quicken backup kept; nothing in the data folder)"
+timeout = 900
+enabled = false            # set AUTOGRAPH_QUICKEN_BACKUPS first, then check with `autograph run quicken probe`
