@@ -1,0 +1,17 @@
+# Connector manifest: read by `autograph connectors`, `autograph run google-contacts` and the hub. Format: docs/adding-a-connector.md
+name = "google-contacts"
+title = "Google Contacts"
+type = "contacts"          # what kind of data: groups connectors in `autograph connectors`
+runs_on = "pi"          # pi | mac
+access = "read-write"   # read-write: also writes back to the source
+status = "stable"          # stable | needs-external | planned
+brings_in = "Contacts mirror; checked adds and updates"
+writes = ["people/contacts/", "data/contacts/"]   # what it owns in the data folder
+main = "sync"          # module run by `autograph run google-contacts`
+tools = "tools"          # module with TOOLS and HANDLERS, served by the hub (autograph/core/mcp.py)
+requires = "Google sign-in files in ~/.config/autograph/google with the contacts scope."
+
+[scripts]   # autograph run google-contacts <script> [args]
+sync = "sync"
+inbox = "inbox"
+write = "write"

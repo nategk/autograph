@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+node_modules/
+.DS_Store
+# Data never lives in this repository. Keep instance files in your private data repo.
+.env
+*.env
+*.db
+*.db-wal
+*.db-shm

@@ -1,0 +1,14 @@
+# Connector manifest: read by `autograph connectors`, `autograph run google-maps` and the hub. Format: docs/adding-a-connector.md
+name = "google-maps"
+title = "Google Maps saved lists"
+type = "places"          # what kind of data: groups connectors in `autograph connectors`
+runs_on = "pi"          # pi | mac
+access = "read"   # read: never changes the source
+status = "stable"          # stable | needs-external | planned
+brings_in = "Saved place lists, read from their public share links"
+writes = ["places/", "data/places/"]   # what it owns in the data folder
+main = "refresh"          # module run by `autograph run google-maps`
+requires = "Python with Playwright and a Chromium build (AUTOGRAPH_CHROMIUM)."
+
+[scripts]   # autograph run google-maps <script> [args]
+refresh = "refresh"

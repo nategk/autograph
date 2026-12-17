@@ -1,0 +1,16 @@
+# Connector manifest: read by `autograph connectors`, `autograph run apple-messages` and the hub. Format: docs/adding-a-connector.md
+name = "apple-messages"
+title = "Apple Messages"
+type = "messages"          # what kind of data: groups connectors in `autograph connectors`
+runs_on = "mac"          # pi | mac
+access = "read"   # read: never changes the source
+status = "stable"          # stable | needs-external | planned
+brings_in = "iMessage and SMS: the Mac copies them to the server, which keeps the only index"
+writes = ["data/messages/ (git-ignored)"]   # what it owns in the data folder
+main = "sync"          # module run by `autograph run apple-messages`
+tools = "tools"          # module with TOOLS and HANDLERS, served by the hub (autograph/core/mcp.py)
+requires = "macOS with Full Disk Access for the agent's python3; ssh to the server (AUTOGRAPH_PI_HOST). `index` runs on the server."
+
+[scripts]   # autograph run apple-messages <script> [args]
+sync = "sync"
+index = "index"

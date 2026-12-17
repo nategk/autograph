@@ -1,0 +1,47 @@
+[build-system]
+requires = ["hatchling>=1.18"]
+build-backend = "hatchling.build"
+
+[project]
+name = "autograph"
+dynamic = ["version"]
+description = "A self-hosted personal memory server: connectors that bring your data into markdown notes, one scheduler, a vault filter, git and iCloud sync, and a passkey-protected MCP gateway and hub."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"          # the server needs 3.11+ (tomllib); the Mac connectors and sync run on the system 3.9
+authors = [{ name = "nategk" }]
+keywords = ["memory", "mcp", "basic-memory", "personal-knowledge", "self-hosted", "raspberry-pi"]
+classifiers = [
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3",
+]
+dependencies = []                  # core, scheduler, sync and most connectors use the standard library only
+
+[project.optional-dependencies]
+server = ["fastapi", "uvicorn", "httpx", "webauthn>=2"]   # the gateway and the hub
+calendar = ["icalendar", "recurring_ical_events"]
+icloud = ["lxml"]
+maps = ["playwright"]
+dev = ["pytest", "fastapi", "httpx"]
+
+[project.scripts]
+autograph = "autograph.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/nategk/autograph"
+
+[tool.hatch.version]
+path = "autograph/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["autograph"]
+exclude = ["**/__pycache__"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["**/__pycache__", "**/node_modules", ".github", "tests/e2e"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

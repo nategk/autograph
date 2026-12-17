@@ -1,0 +1,17 @@
+# Connector manifest: read by `autograph connectors`, `autograph run apple-icloud-drive` and the hub. Format: docs/adding-a-connector.md
+name = "apple-icloud-drive"
+title = "Apple iCloud Drive"
+type = "files"          # what kind of data: groups connectors in `autograph connectors`
+runs_on = "pi"          # pi | mac
+access = "read"   # read: never changes the source
+status = "needs-external"          # stable | needs-external | planned
+brings_in = "Document text index and folder finding aids"
+writes = ["files/"]   # what it owns in the data folder
+main = "index"          # module run by `autograph run apple-icloud-drive`
+tools = "tools"          # module with TOOLS and HANDLERS, served by the hub (autograph/core/mcp.py)
+requires = "The iCloud Drive catalog database (AUTOGRAPH_ICLOUD_DB), built by a crawler that is not part of this repo yet; rclone with an iCloud remote."
+
+[scripts]   # autograph run apple-icloud-drive <script> [args]
+index = "index"
+catalog = "catalog"
+extract = "extract"

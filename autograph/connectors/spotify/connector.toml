@@ -1,0 +1,15 @@
+# Connector manifest: read by `autograph connectors`, `autograph run spotify` and the hub. Format: docs/adding-a-connector.md
+name = "spotify"
+title = "Spotify"
+type = "music"          # what kind of data: groups connectors in `autograph connectors`
+runs_on = "pi"          # pi | mac
+access = "read"   # read: never changes the source
+status = "stable"          # stable | needs-external | planned
+brings_in = "Plays, playlists, liked songs, history"
+writes = ["music/", "data/spotify/"]   # what it owns in the data folder
+main = "api"          # module run by `autograph run spotify`
+requires = "A Spotify developer app (client id, PKCE); run `autograph run spotify api setup <client_id>` then `auth-url`."
+
+[scripts]   # autograph run spotify <script> [args]
+api = "api"
+history = "history"

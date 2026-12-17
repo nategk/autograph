@@ -1,0 +1,5 @@
+#!/bin/sh
+# Run autograph straight from this checkout, with no install (used by the Mac agents; works anywhere).
+# AUTOGRAPH_PYTHON picks the interpreter (default: python3 on PATH). -I keeps the current folder off the import path.
+CODE="$(cd "$(dirname "$0")/.." && pwd)"
+exec "${AUTOGRAPH_PYTHON:-python3}" -I -c "import sys; sys.path.insert(0, sys.argv.pop(1)); from autograph.cli import main; sys.exit(main(sys.argv[1:]))" "$CODE" "$@"

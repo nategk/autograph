@@ -1,0 +1,11 @@
+# Connector manifest: read by `autograph connectors`, `autograph run letterboxd` and the hub. Format: docs/adding-a-connector.md
+name = "letterboxd"
+title = "Letterboxd"
+type = "films"          # what kind of data: groups connectors in `autograph connectors`
+runs_on = "pi"          # pi | mac
+access = "read"   # read: never changes the source
+status = "stable"          # stable | needs-external | planned
+brings_in = "Films, ratings, watchlist, reviews"
+writes = ["projects/letterboxd/", "data/letterboxd/"]   # what it owns in the data folder
+main = "importer"          # module run by `autograph run letterboxd`
+requires = "The official Letterboxd export (CSV) in AUTOGRAPH_LETTERBOXD_DIR."

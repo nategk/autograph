@@ -1,0 +1,8 @@
+	# Autograph gateway: put this inside your Caddy site block. Only these paths reach the gateway;
+	# the gateway checks every token before passing MCP calls to the hub on loopback.
+	@autograph path /mcp /authorize /token /register /revoke /enroll /webauthn/* /.well-known/oauth-protected-resource* /.well-known/oauth-authorization-server* /.well-known/openid-configuration
+	handle @autograph {
+		reverse_proxy 127.0.0.1:9100 {
+			flush_interval -1
+		}
+	}

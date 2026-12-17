@@ -1,0 +1,17 @@
+{
+  "name": "autograph-e2e",
+  "version": "1.0.0",
+  "description": "Browser end-to-end test of the gateway's passkey sign-in (virtual authenticator).",
+  "main": "e2e.js",
+  "scripts": {
+    "test": "node e2e.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "type": "commonjs",
+  "dependencies": {
+    "playwright-core": "^1.66.0"
+  },
+  "private": true
+}

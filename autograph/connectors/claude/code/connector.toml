@@ -1,0 +1,15 @@
+# Connector manifest: read by `autograph connectors`, `autograph run claude-code` and the hub. Format: docs/adding-a-connector.md
+name = "claude-code"
+title = "Claude Code"
+type = "chats"          # what kind of data: groups connectors in `autograph connectors`
+runs_on = "pi"          # pi | mac
+access = "read-write"   # read-write: also writes back to the source
+status = "stable"          # stable | needs-external | planned
+brings_in = "Memory and transcripts; files new memory notes into topic folders"
+writes = ["archive/claude-code/", "topic folders named in _meta/claude-memory-folders.json"]   # what it owns in the data folder
+main = "memory"          # module run by `autograph run claude-code`
+requires = "Claude Code on the same machine (~/.claude/projects)."
+
+[scripts]   # autograph run claude-code <script> [args]
+memory = "memory"
+transcripts = "transcripts"

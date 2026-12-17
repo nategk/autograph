@@ -1,0 +1,19 @@
+# Autograph hub: the one MCP endpoint behind the gateway (systemd user unit). Listens on 127.0.0.1:9101 only.
+# It passes note tools through to Basic Memory (AUTOGRAPH_NOTES_URL, default http://127.0.0.1:8765), adds the tools of
+# every connector that declares them, and refuses write tools to read-only tokens.
+# Needs: pip install "autograph[server]" in the venv, and Basic Memory running on loopback (see docs/server-setup.md).
+# Install: cp to ~/.config/systemd/user/ && systemctl --user enable --now autograph-hub
+[Unit]
+Description=Autograph hub (MCP tools for notes and connectors)
+After=network-online.target
+
+[Service]
+EnvironmentFile=-%h/.config/autograph/env
+ExecStart=%h/.venvs/autograph/bin/autograph hub serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

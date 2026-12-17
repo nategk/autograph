@@ -1,0 +1,24 @@
+# Autograph gateway: passkey OAuth 2.1 in front of the hub (systemd user unit). The only service the internet reaches.
+# Needs: pip install "autograph[server]" in the venv, and ~/.config/autograph/gateway.env (mode 600) with
+#   AUTOGRAPH_ISSUER=https://<your public host>/<optional path>
+#   AUTOGRAPH_RP_ID=<your public host>
+#   AUTOGRAPH_ORIGINS=https://<your public host>
+#   AUTOGRAPH_HUB_URL=http://127.0.0.1:9101           (the hub, loopback only; this is the default)
+# Install: cp to ~/.config/systemd/user/ && systemctl --user enable --now autograph-gateway
+# Then enroll your passkey once: autograph gateway enroll   (prints a one-time link, valid 15 minutes)
+[Unit]
+Description=Autograph gateway (passkey OAuth for MCP)
+After=network-online.target autograph-hub.service
+Wants=autograph-hub.service
+
+[Service]
+EnvironmentFile=-%h/.config/autograph/env
+EnvironmentFile=%h/.config/autograph/gateway.env
+ExecStart=%h/.venvs/autograph/bin/autograph gateway serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

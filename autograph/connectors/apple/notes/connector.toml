@@ -1,0 +1,11 @@
+# Connector manifest: read by `autograph connectors`, `autograph run apple-notes` and the hub. Format: docs/adding-a-connector.md
+name = "apple-notes"
+title = "Apple Notes"
+type = "notes"          # what kind of data: groups connectors in `autograph connectors`
+runs_on = "mac"          # pi | mac
+access = "read"   # read: never changes the source
+status = "stable"          # stable | needs-external | planned
+brings_in = "Notes, one-way mirror (edit in Notes)"
+writes = ["notes-apple/"]   # what it owns in the data folder
+main = "sync"          # module run by `autograph run apple-notes`
+requires = "macOS with Notes; osascript (JXA). Runs from the Mac agent installed by deploy/mac/install.sh."

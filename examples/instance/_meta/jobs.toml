@@ -1,0 +1,103 @@
+# Every recurring Autograph job, in one place. Copy to <your data folder>/_meta/jobs.toml.
+# One cron line runs `autograph jobs tick` every minute; it starts whatever is due here. Edit a block and it is picked up
+# on the next minute, no crontab editing. Validate with:  autograph jobs check
+#
+# Fields: schedule = 5-field cron in local time · command = run with /bin/bash -c in `cwd` (default: your data folder)
+#         writes = where it lands (shown in _meta/sources.md) · feed = grouping name · timeout = seconds (default 3600)
+#         nice = priority (default 0) · idle_io = true for idle disk priority · enabled = false pauses a job
+#         external = true lists a job that runs elsewhere, e.g. on the Mac (never started here); optional status_file / log,
+#         schedule_text, note.
+# Logs: ~/.local/state/autograph/jobs/logs/<job>.log
+
+# ---------- keeping the data folder in sync ----------
+[job.git-sync]
+feed = "Autograph and GitHub"
+schedule = "*/2 * * * *"
+command = "autograph sync git"
+writes = "your private data repo (scans for secrets, commits, pulls, pushes)"
+timeout = 600
+
+[job.icloud-sync]
+feed = "Autograph and iCloud Drive"
+schedule = "*/5 * * * *"
+command = "autograph sync icloud"
+writes = "iCloud Drive > Documents/Autograph (two-way markdown mirror)"
+timeout = 2400
+nice = 19
+idle_io = true
+enabled = false            # needs an rclone remote named iCloud
+
+[job.sources-note]
+feed = "Sources note"
+schedule = "*/30 * * * *"
+command = "autograph jobs sources"
+writes = "_meta/sources.md (this overview)"
+timeout = 300
+
+[job.indexes]
+feed = "Indexes"
+schedule = "40 * * * *"
+command = "autograph index"
+writes = "every folder's _index.md"
+timeout = 600
+
+# ---------- connectors ----------
+[job.claude-memory]
+feed = "Claude Code"
+schedule = "*/15 * * * *"
+command = "autograph run claude-code memory && autograph index"
+writes = "ai-context/, projects/, reference/ notes"
+timeout = 900
+
+[job.claude-transcripts]
+feed = "Claude Code"
+schedule = "10 3 * * *"
+command = "autograph run claude-code transcripts"
+writes = "archive/claude-code/"
+timeout = 1800
+
+[job.spotify-plays]
+feed = "Spotify"
+schedule = "7 * * * *"
+command = "autograph run spotify api plays"
+writes = "recent plays (raw rows stay outside the data folder)"
+timeout = 1800
+enabled = false            # run `autograph run spotify api setup <client_id>` and `auth` first
+
+[job.calendar]
+feed = "Google Calendar"
+schedule = "*/20 * * * *"
+command = "autograph run google-calendar"
+writes = "calendar/"
+timeout = 600
+enabled = false            # needs a Google OAuth client or iCal URLs
+
+[job.places]
+feed = "Google Maps"
+schedule = "15 5 * * 1"
+command = "autograph run google-maps"
+writes = "places/ and data/places/"
+timeout = 3600
+enabled = false            # needs Playwright
+
+# ---------- runs on the Mac, listed here so the overview shows them ----------
+[job.apple-notes]
+feed = "Apple Notes"
+external = true
+schedule_text = "every 30 min on the Mac"
+writes = "notes-apple/"
+note = "launchd agent installed by deploy/mac/install.sh (job: apple)"
+
+[job.apple-reminders]
+feed = "Apple Reminders"
+external = true
+schedule_text = "every 30 min on the Mac"
+writes = "tasks/"
+note = "launchd agent installed by deploy/mac/install.sh (job: apple)"
+
+[job.apple-messages]
+feed = "Apple Messages"
+external = true
+schedule_text = "every 15 min on the Mac"
+writes = "data/messages/ on the server (git-ignored)"
+note = "launchd agent installed by deploy/mac/install.sh (job: messages)"

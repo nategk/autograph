@@ -1,0 +1,49 @@
+name: ci
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install pytest fastapi httpx "webauthn>=2"
+      - name: Compile every Python file
+        run: python -m compileall -q autograph tests
+      - name: Check shell scripts parse
+        run: for f in $(git ls-files '*.sh'); do bash -n "$f"; done
+      - name: Tests, including the layer rules (tests/test_architecture.py)
+        run: python -m pytest -q
+      - run: bin/autograph connectors --check
+
+  mac-python:
+    # The Mac runs the core, the CLI, sync and the Apple connectors on macOS's system Python 3.9, straight from a checkout.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - run: python -m compileall -q autograph/__init__.py autograph/__main__.py autograph/cli.py autograph/core autograph/sync autograph/connectors/apple
+      - run: AUTOGRAPH_PYTHON=python bin/autograph connectors --check
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan for secrets with gitleaks
+        run: |
+          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz | tar xz gitleaks
+          ./gitleaks git --redact --verbose .
