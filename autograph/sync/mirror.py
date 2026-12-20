@@ -144,7 +144,7 @@ def main():
         json.dump(new, open(sp + ".tmp", "w")); os.replace(sp + ".tmp", sp)
         if events and not DRY:
             ep = os.path.join(ROOT, "_meta", "sync-conflicts.md"); head = "---\ntitle: Mirror sync events\ntype: log\nsummary: Conflicts, quarantines and soft deletes from the two-way mirror.\n---\n# Mirror sync events\n"
-            old = open(ep, encoding="utf8").read().split(" sync events\n", 1)[-1] if os.path.exists(ep) else ""
+            old = re.split(r"^# [^\n]* sync events\n", open(ep, encoding="utf8").read(), maxsplit=1, flags=re.M)[-1] if os.path.exists(ep) else ""   # after the heading, never the frontmatter title
             open(ep, "w", encoding="utf8").write(head + f"\n## {NOW.isoformat(timespec='seconds')}\n" + "\n".join("- " + e for e in events) + "\n" + old[:20000])
         log("done: " + (f"{len(events)} events (see _meta/sync-conflicts.md)" if events else "no events")); return 0
     finally: shutil.rmtree(tmp, ignore_errors=True)
