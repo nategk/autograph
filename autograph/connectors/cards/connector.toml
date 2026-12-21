@@ -1,0 +1,15 @@
+# Connector manifest: read by `autograph connectors`, `autograph run cards` and the hub. Format: docs/adding-a-connector.md
+name = "cards"
+title = "Card benefits and points"
+type = "finance"
+platform = "any"
+access = "read"         # reads Quicken, the mail indexes and the document index; changes none of them
+status = "needs-external"
+brings_in = "Credit card benefit use, points balances, a Medallion (MQD) estimate and a monthly statement check"
+writes = []             # nothing in the data folder: card data stays in AUTOGRAPH_SHARE/cards only
+main = "build"          # `autograph run cards` rebuilds the store
+tools = "tools"
+requires = "A catalog in AUTOGRAPH_CONFIG/cards/catalog.toml (see examples/cards-catalog.toml), the Quicken connector's kept backups, and optionally the local mail indexes and the document text index named in its [sources]."
+
+[scripts]
+build = "build"

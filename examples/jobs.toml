@@ -93,6 +93,14 @@ writes = "AUTOGRAPH_SHARE/quicken/backups (every Quicken backup kept; nothing in
 timeout = 900
 enabled = false            # add a `quicken-backups` location, then check with `autograph run quicken probe`
 
+[job.cards]
+feed = "Cards"
+schedule = "47 7 * * *"
+command = "autograph run cards"
+writes = "AUTOGRAPH_SHARE/cards/cards.db (card benefits, points, statements; nothing in the data folder)"
+timeout = 600
+enabled = false            # needs a catalog in ~/.config/autograph/cards/catalog.toml (examples/cards-catalog.toml)
+
 [job.apple-messages-ingest]
 feed = "Apple Messages"
 schedule = "5-59/15 * * * *"

@@ -72,6 +72,7 @@ can also add, update, move or send, always through checked writes. No connector 
 | contacts | `google-contacts` | any | read-write | Contacts mirror; checked adds and updates; contact tools |
 | files | `apple-icloud-drive` | any | read | Document text index and folder finding aids; file tools |
 | films | `letterboxd` | any | read | Films, ratings, watchlist, reviews |
+| finance | `cards` | any | read | Card credits used and left, points balances, a Medallion MQD estimate and a monthly statement check, from Quicken, local mail indexes and the document index; card tools |
 | finance | `quicken` | any | read | Quicken for Mac accounts, transactions, categories and payees from its automatic backups, kept outside the data folder; finance tools |
 | messages | `apple-messages` | macos | read | iMessage and SMS: exported on the Mac, ingested and indexed wherever you send them; message tools |
 | music | `spotify` | any | read | Plays, playlists, liked songs, history |

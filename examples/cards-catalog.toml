@@ -1,0 +1,277 @@
+# Example card catalog for the `cards` connector. Copy to ~/.config/autograph/cards/catalog.toml (keep it out of any
+# repo) and edit: cards you hold, the Quicken account names they match, and the credits you want tracked.
+# Credit amounts and resets below are examples as issuers listed them in late 2026; check your card's terms.
+#
+# Cards are named by product only. No card or account numbers go in this file: the tracker matches a statement or
+# email to a card by reading the digits off the Quicken account name at run time, and keeps none of them.
+#
+# Per credit:  amount (dollars per period) · resets = monthly | quarterly | half-year | calendar-year | card-year | card-renewal
+#              match = regex on the bank's statement description, Quicken payee or memo (case-insensitive)
+#              email = regex on Amex "You've earned a ... credit" subjects/bodies, when the credit has one
+#              visible = false when the credit never shows on a statement (in-app balances such as Uber Cash)
+#              enrolled = false hides it until you enroll · nudge = false keeps it out of nudges (credits you skip)
+#              amount_by_month = { 12 = 35 } for a month that differs
+
+[sources]
+statements_prefix = "Finance/Statements/"             # folder path as the document index stores it
+mail_dbs = ["~/.local/share/gmail-mcp/index.db", "~/.local/share/mail-mcp/index.db"]   # Gmail index, iCloud mail index
+files_db = "~/.local/share/autograph/files/index.db"   # the Pi's document text index
+quicken_backups = "~/.local/share/autograph/quicken/backups"
+
+[tracking]
+start = "2026-01"          # first statement month expected for every card (the tax year)
+
+[mqd]
+year = 2026                # activity year that sets Medallion status for 2027
+target = 15000             # Platinum Medallion
+headstart = 2500           # MQD Headstart Delta gives Reserve and Platinum cardholders; confirm in the Delta app
+# confirmed = { date = "2026-12-21", value = 0 }   # set after checking the Delta app; the estimate then counts from here
+
+# ------------------------------------------------------------------ cards
+[card.amex-platinum]
+product = "Amex Platinum"
+issuer = "American Express"
+program = "Membership Rewards"
+quicken = '^Amex Platinum'                          # your Quicken account name for this card
+statement_text = 'Platinum Card®(?!.*Business)'    # first lines of the statement PDF
+email_text = 'Platinum Card®'
+
+[card.delta-reserve]
+product = "Delta SkyMiles Reserve"
+issuer = "American Express"
+program = "SkyMiles"
+quicken = '^Delta Reserve'
+statement_text = 'Delta SkyMiles®?\s*Reserve'
+email_text = 'Delta SkyMiles®?\s*Reserve'
+mqd_per_dollar = 0.10      # $1 MQD per $10 spent
+
+[card.delta-platinum-business]
+product = "Delta Platinum Business"
+issuer = "American Express"
+program = "SkyMiles"
+quicken = '^Delta Platinum Business'
+statement_text = 'Delta SkyMiles®?\s*Platinum\s*Business'
+email_text = 'Delta SkyMiles®?\s*Platinum Business'
+mqd_per_dollar = 0.05      # $1 MQD per $20 spent
+# renewal_month = 8        # month the card renews (companion certificate)
+
+[card.sapphire-reserve]
+product = "Chase Sapphire Reserve"
+issuer = "Chase"
+program = "Ultimate Rewards"
+quicken = '^Sapphire Reserve'
+statement_text = 'Sapphire\s*Reserve|ULTIMATE REWARDS'
+email_text = 'Sapphire Reserve'
+
+# ------------------------------------------------------------------ credits
+[[credit]]
+card = "amex-platinum"
+name = "Digital entertainment"
+amount = 25
+resets = "monthly"
+match = 'Platinum Digital Entertainment Credit'
+
+[[credit]]
+card = "amex-platinum"
+name = "Uber Cash"
+amount = 15
+amount_by_month = { 12 = 35 }
+resets = "monthly"
+visible = false            # lands in the Uber app, never on the statement
+
+[[credit]]
+card = "amex-platinum"
+name = "Walmart+ membership"
+amount = 12.95
+resets = "monthly"
+match = 'Walmart\+?\s*(Membership\s*)?Credit|Platinum Walmart'
+
+[[credit]]
+card = "amex-platinum"
+name = "Resy"
+amount = 100
+resets = "quarterly"
+match = 'Platinum Resy Credit'
+
+[[credit]]
+card = "amex-platinum"
+name = "lululemon"
+amount = 75
+resets = "quarterly"
+match = 'Platinum Lululemon Credit'
+
+[[credit]]
+card = "amex-platinum"
+name = "Fine Hotels + Resorts or Hotel Collection"
+amount = 300
+resets = "half-year"
+match = 'Platinum Hotel Credit|Platinum FHR Credit|Hotel Collection Credit'
+
+[[credit]]
+card = "amex-platinum"
+name = "Saks"
+amount = 50
+resets = "half-year"
+match = 'Platinum Saks Credit|Saks.*Credit'
+
+[[credit]]
+card = "amex-platinum"
+name = "Airline fees"
+amount = 200
+resets = "calendar-year"
+match = 'Airline Fee|Platinum Airline|Incidental Air'
+
+[[credit]]
+card = "amex-platinum"
+name = "CLEAR+"
+amount = 209
+resets = "calendar-year"
+match = 'CLEAR.*Credit|Platinum CLEAR'
+
+[[credit]]
+card = "amex-platinum"
+name = "Uber One"
+amount = 120
+resets = "calendar-year"
+match = 'Platinum Uber One Credit'
+
+[[credit]]
+card = "amex-platinum"
+name = "Equinox"
+amount = 300
+resets = "calendar-year"
+match = 'Platinum Equinox Credit|Equinox.*Credit'
+
+[[credit]]
+card = "amex-platinum"
+name = "Oura Ring"
+amount = 200
+resets = "calendar-year"
+match = 'Platinum Oura Credit|Oura.*Credit'
+
+[[credit]]
+card = "delta-reserve"
+name = "Resy"
+amount = 20
+resets = "monthly"
+match = 'AMEX RESY CREDIT'
+email = 'Resy'
+
+[[credit]]
+card = "delta-reserve"
+name = "Rideshare"
+amount = 10
+resets = "monthly"
+match = 'AMEX RIDESHARE CREDIT'
+email = 'Rideshare'
+
+[[credit]]
+card = "delta-reserve"
+name = "Delta Stays"
+amount = 200
+resets = "calendar-year"
+match = 'AMEX DELTA STAYS CREDIT'
+email = 'Delta Stays'
+
+[[credit]]
+card = "delta-reserve"
+name = "Companion certificate"
+amount = 0
+resets = "card-renewal"
+visible = false
+nudge = false
+
+[[credit]]
+card = "delta-platinum-business"
+name = "Resy"
+amount = 10
+resets = "monthly"
+match = 'AMEX RESY CREDIT'
+email = 'Resy'
+
+[[credit]]
+card = "delta-platinum-business"
+name = "Rideshare"
+amount = 10
+resets = "monthly"
+match = 'AMEX RIDESHARE CREDIT'
+email = 'Rideshare'
+
+[[credit]]
+card = "delta-platinum-business"
+name = "Delta Stays"
+amount = 200
+resets = "calendar-year"
+match = 'AMEX DELTA STAYS CREDIT'
+email = 'Delta Stays'
+
+[[credit]]
+card = "delta-platinum-business"
+name = "Companion certificate"
+amount = 0
+resets = "card-renewal"
+visible = false
+nudge = false
+
+[[credit]]
+card = "sapphire-reserve"
+name = "DoorDash"
+amount = 15
+resets = "monthly"
+visible = false            # promos in the DoorDash app
+
+[[credit]]
+card = "sapphire-reserve"
+name = "Lyft"
+amount = 10
+resets = "monthly"
+visible = false            # in-app credit
+
+[[credit]]
+card = "sapphire-reserve"
+name = "Peloton"
+amount = 10
+resets = "monthly"
+match = 'PELOTON.*CREDIT'
+
+[[credit]]
+card = "sapphire-reserve"
+name = "Dining (Exclusive Tables)"
+amount = 150
+resets = "half-year"
+match = 'DINING CREDIT'
+
+[[credit]]
+card = "sapphire-reserve"
+name = "StubHub"
+amount = 150
+resets = "half-year"
+match = 'STUBHUB.*CREDIT'
+
+[[credit]]
+card = "sapphire-reserve"
+name = "The Edit hotels"
+amount = 500
+resets = "calendar-year"
+match = 'THE EDIT.*CREDIT|EDIT HOTEL CREDIT'
+
+[[credit]]
+card = "sapphire-reserve"
+name = "Travel"
+amount = 300
+resets = "card-year"       # anniversary not known yet: counted as the calendar year until card_year_start is set
+match = 'TRAVEL CREDIT'
+# card_year_start = 1      # month the card year starts
+
+[[credit]]
+card = "sapphire-reserve"
+name = "Apple TV+ and Apple Music"
+amount = 0
+resets = "calendar-year"
+visible = false
+nudge = false
+
+# Global Entry / TSA PreCheck credits (Platinum, Platinum Business, Sapphire Reserve) come every 4 to 4.5 years:
+# tracked as dates here, not nudges.
+[dates]
+# global_entry_next = { "amex-platinum" = "2029-01", "sapphire-reserve" = "2028-06" }
