@@ -21,7 +21,7 @@ classifiers = [
 dependencies = []                  # core, scheduler, sync and most connectors use the standard library only
 
 [project.optional-dependencies]
-server = ["fastapi", "uvicorn", "httpx", "webauthn>=2"]   # the gateway and the hub
+server = ["fastapi", "uvicorn", "httpx", "webauthn>=2", "python-multipart"]   # the gateway and the hub
 calendar = ["icalendar", "recurring_ical_events"]
 icloud = ["lxml"]
 maps = ["playwright"]
