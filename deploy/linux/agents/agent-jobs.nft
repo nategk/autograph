@@ -1,0 +1,36 @@
+#!/usr/sbin/nft -f
+# Autograph Pi jobs: network rules for the job user (uid "agent") only.
+# Loaded by agent-jobs-firewall.service. Touches only this table; Docker and
+# Tailscale tables are left alone. Plan: ~/autograph/projects/pi-run-tool-plan.md
+table inet agent_jobs
+delete table inet agent_jobs
+table inet agent_jobs {
+	set lan4 {
+		type ipv4_addr; flags interval
+		elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16,
+			     172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 }
+	}
+	set lan6 {
+		type ipv6_addr; flags interval
+		elements = { ::/127, ::ffff:0:0/96, fc00::/7, fe80::/10, ff00::/8 }
+	}
+	chain output {
+		type filter hook output priority filter; policy accept;
+		meta skuid != "agent" accept
+		ct state established,related accept
+		# The Autograph gateway on loopback (jobs reach notes only through it).
+		ip daddr 127.0.0.1 tcp dport 9100 accept
+		# DNS: replace these documentation addresses with the resolvers in /etc/resolv.conf.
+		ip daddr 192.0.2.53 meta l4proto { tcp, udp } th dport 53 accept
+		ip6 daddr 2001:db8::53 meta l4proto { tcp, udp } th dport 53 accept
+		# Everything else on this machine (hub 9101, Basic Memory 8765, ...), the LAN and the tailnet.
+		ip daddr @lan4 limit rate 6/minute log prefix "agent-jobs drop lan: " level info
+		ip daddr @lan4 drop
+		ip6 daddr @lan6 limit rate 6/minute log prefix "agent-jobs drop lan: " level info
+		ip6 daddr @lan6 drop
+		# HTTPS outside the LAN (the agents' own API calls).
+		tcp dport 443 accept
+		limit rate 6/minute log prefix "agent-jobs drop other: " level info
+		drop
+	}
+}

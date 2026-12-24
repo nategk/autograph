@@ -1,0 +1,3 @@
+# /etc/sudoers.d/autograph-agents (mode 440; check with visudo -cf): the jobs worker may run the launcher, with one
+# argument that must be a job id, and nothing else. Replace OWNER with the account that runs the worker.
+OWNER ALL=(root) NOPASSWD: /usr/local/sbin/autograph-agent-launch ^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$

@@ -10,7 +10,7 @@ from autograph.core import toml
 PACKAGE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONNECTORS = os.path.join(PACKAGE, "connectors")
 REQUIRED = ("name", "title", "type", "platform", "access", "brings_in", "status")
-PLATFORM = ("any", "macos")      # what the code needs to read its source, not where it is deployed
+PLATFORM = ("any", "macos", "linux")   # what the code needs (macOS apps, Linux systemd), not where it is deployed
 ACCESS = ("read", "read-write")
 STATUS = ("stable", "needs-external", "planned")
 
@@ -41,6 +41,10 @@ class Connector:
         t = self.get("tools")
         return f"{self.package}.{t}" if t else None
 
+    def guard_module(self):
+        g = self.get("guard")
+        return f"{self.package}.{g}" if g else None
+
 
 def connectors():
     """Every connector, sorted by type then id."""
@@ -65,7 +69,7 @@ def problems(s):
     for key, allowed in (("platform", PLATFORM), ("access", ACCESS), ("status", STATUS)):
         if s.get(key) and s.get(key) not in allowed:
             out.append(f"{key} must be one of {', '.join(allowed)}")
-    for mod in [s.get("main"), s.get("tools")] + list((s.get("scripts") or {}).values()):
+    for mod in [s.get("main"), s.get("tools"), s.get("guard")] + list((s.get("scripts") or {}).values()):
         if mod and not os.path.isfile(os.path.join(s.folder, mod.replace(".", os.sep) + ".py")):
             out.append(f"module {mod!r} not found in {os.path.relpath(s.folder, PACKAGE)}")
     return out

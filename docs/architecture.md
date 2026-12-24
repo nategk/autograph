@@ -64,12 +64,26 @@ socket. Moving a whole setup to other machines, or from rclone to ssh, means edi
 
 A call from an AI app goes edge → gateway → hub → notes or a connector tool:
 
-1. The gateway checks the bearer token and sends the call to the hub with an `X-Autograph-Scope` header: `read` or
-   `read write`. It sets that header itself and drops any copy a client sent.
+1. The gateway checks the bearer token and sends the call to the hub with an `X-Autograph-Scope` header: `read`,
+   `read write`, plus `run` when you ticked it. It also sends `X-Autograph-Client` (the app's registered name) and
+   `X-Autograph-Token-Id` (a stable id for that app's grant). It sets all three itself and drops any copy a client sent.
 2. The hub looks the tool up. Connector tools carry the MCP `readOnlyHint`; Basic Memory's read tools are listed in the
-   hub. A tool that is not read-only needs `write`.
-3. Without it the hub answers 403 with `X-Autograph-Needs: write`, and the gateway turns that into an OAuth
-   `insufficient_scope` step-up, so the app can ask you for write access.
+   hub. A tool that is not read-only needs `write`. A tool can declare that it needs `run` instead (the agents
+   connector's job tools do); apps without `run` don't see those tools at all.
+3. Without the permission it needs, the hub answers 403 with `X-Autograph-Needs: write` (or `run`), and the gateway
+   turns that into an OAuth `insufficient_scope` step-up, so the app can ask you for it.
+
+Jobs (`autograph-agents`): the job tools only add rows to a queue. A worker runs one job at a time through a root-owned
+launcher (`deploy/linux/agents/`), as a separate Linux user, under a memory cap and a firewall rule that lets it reach
+only the gateway and HTTPS. Each job gets its own token from `autograph gateway job-token`, never wider than the asking
+app's grant and never including `run`, revoked when the job ends.
+
+The hub applies the connector's guard (`guard = "guard"` in its manifest) to every call made with a job token: reads
+pass; a job may create and edit up to 25 notes, addressed by file path, and the note as it was is kept first so
+`agent_undo` can put it back; deleting or moving notes, a 26th note and anything under `_meta/` are held as major
+steps (not run) and the finished job waits for one yes in the chat that asked (`agent_approve`, once, within 24 hours,
+refused if a note or commit changed since). After an edit job on a repo the worker, not the job, pushes its branches as
+`pi-run/<job>/<branch>` with draft PRs; commits on the default branch wait for a yes like any other major step.
 
 ## Data flow
 
