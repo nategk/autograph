@@ -1,0 +1,13 @@
+[Unit]
+Description=Autograph Pi jobs: nftables rules for the agent user
+After=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/nftables.d/agent-jobs.nft
+ExecStop=/usr/sbin/nft delete table inet agent_jobs
+
+[Install]
+WantedBy=multi-user.target

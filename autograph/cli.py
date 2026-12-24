@@ -8,6 +8,8 @@
   autograph sync git|mirror|keychain       git sync, two-way Markdown mirror (e.g. iCloud Drive), Apple Keychain bridge
   autograph transfer copy|serve|locations  move files between named locations (_meta/locations.toml)
   autograph gateway serve|enroll|status    the internet-facing passkey OAuth gateway (needs the [server] extra)
+  autograph gateway job-token mint|revoke  a short-lived token for one job run by the agents worker on this machine
+  autograph agents list|show|cancel|doctor  jobs for Claude Code / Codex on this machine (connector autograph-agents)
   autograph hub serve                      the MCP hub on loopback: notes tools plus connector tools (needs [server])
   autograph config                         show the settings in effect (never prints secrets; none are kept here)
 
@@ -73,9 +75,9 @@ def _serve(app, host_var, port_var, host, port):
 def cmd_gateway(args):
     if args[:1] == ["serve"]:
         return _serve("autograph.services.gateway.app:app", "AUTOGRAPH_GATEWAY_HOST", "AUTOGRAPH_GATEWAY_PORT", "127.0.0.1", "9100")
-    if args[:1] in (["enroll"], ["status"], ["revoke-client"], ["revoke-all"], ["remove-credential"]):
+    if args[:1] in (["enroll"], ["status"], ["revoke-client"], ["revoke-all"], ["remove-credential"], ["job-token"]):
         return _module("autograph.services.gateway.admin", args, prog="autograph gateway")
-    sys.exit("usage: autograph gateway serve | enroll | status | revoke-client ID | revoke-all | remove-credential ID")
+    sys.exit("usage: autograph gateway serve | enroll | status | revoke-client ID | revoke-all | remove-credential ID | job-token mint|revoke JOB")
 
 
 def cmd_hub(args):
@@ -111,7 +113,8 @@ def main(argv=None):
     if argv[0] in ("-V", "--version"):
         from autograph import __version__; print(__version__); return 0
     c, rest = argv[0], argv[1:]
-    simple = {"jobs": "autograph.scheduler.runner", "vault": "autograph.core.vault", "index": "autograph.core.indexes"}
+    simple = {"jobs": "autograph.scheduler.runner", "vault": "autograph.core.vault", "index": "autograph.core.indexes",
+              "agents": "autograph.connectors.autograph.agents.cli"}
     if c in simple:
         return _module(simple[c], rest, prog=f"autograph {c}")
     if c == "transfer":
