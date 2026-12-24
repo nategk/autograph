@@ -1,0 +1,18 @@
+# Autograph jobs worker (systemd user unit): runs queued Claude Code / Codex jobs one at a time through the root
+# launcher. Listens on nothing. Install: cp to ~/.config/systemd/user/ && systemctl --user enable --now autograph-agents
+[Unit]
+Description=Autograph jobs worker (Claude Code and Codex jobs, one at a time)
+After=autograph-hub.service
+
+[Service]
+EnvironmentFile=-%h/.config/autograph/env
+ExecStart=%h/.venvs/autograph/bin/autograph run autograph-agents worker
+Restart=on-failure
+RestartSec=10
+UMask=0077
+# a stopping worker sends SIGTERM on to the launcher, which stops the running job; the next worker marks it interrupted
+KillMode=control-group
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

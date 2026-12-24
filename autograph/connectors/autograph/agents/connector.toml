@@ -1,0 +1,16 @@
+# Connector manifest: read by `autograph connectors`, `autograph run autograph-agents` and the hub. Format: docs/adding-a-connector.md
+name = "autograph-agents"
+title = "Claude Code and Codex jobs"
+type = "agents"         # what kind of data: groups connectors in `autograph connectors`
+platform = "linux"      # what the code needs: systemd, sudo and cgroup memory limits
+access = "read-write"   # read-write: jobs can change notes through the connector, within the job's token
+status = "needs-external"   # stable | needs-external | planned
+brings_in = "Answers and files from Claude Code or Codex jobs, run one at a time under hard limits as a separate user"
+writes = ["journal/pi-runs/"]   # optional summary notes (save_note)
+main = "worker"         # module run by `autograph run autograph-agents`: the queue worker (a systemd user service)
+tools = "tools"         # agent_submit, agent_status, agent_result, agent_approve, agent_undo, agent_cancel (need autograph:run)
+requires = "The root launcher, its config and its one sudo rule (deploy/linux/agents/), a job user signed in to Claude Code and Codex, and the pinned agent binaries the launcher config names."
+
+[scripts]   # autograph run autograph-agents <script> [args]   (also: autograph agents ...)
+worker = "worker"
+cli = "cli"

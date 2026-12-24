@@ -1,0 +1,402 @@
+#!/usr/bin/python3 -I
+"""autograph-agent-launch JOB_ID: start one Autograph job (Claude Code or Codex) as the job user, under hard limits.
+
+Installed root-owned as /usr/local/sbin/autograph-agent-launch. The jobs worker (running as the owner of the queue) is
+allowed to run it through one sudo rule, with one argument: a job id. Everything else comes from two places:
+
+  /etc/autograph-agents.conf   root-owned settings: queue and staging paths, job user, pinned agent binaries, limits
+  the queue                    the job's row (agent, mode, task, timeout), which must be in state "starting"
+
+What it does, in order:
+  1. checks the id and the row; refuses edit jobs while kernel memory limits are off, and Claude Code edit jobs
+     without socat (its sandbox needs it)
+  2. checks free memory (MemAvailable >= min_free_mb); if short, prints {"state": "waiting for memory", ...} and
+     exits 75 without starting anything, so the worker can try again later
+  3. makes RUNS/<job>/ with in/ (read only to the job), work/ (its working folder), out/, and .job/ (task, MCP and
+     settings files; the job token sits in a root-only environment file systemd reads for it)
+  4. clones the staged git bundle, if any, into work/<repo> as the job user
+  5. runs the agent with fixed flags in a transient system unit as the job user: MemoryMax, MemorySwapMax=0,
+     CPUQuota, TasksMax, Nice=10, RuntimeMaxSec (the job's timeout), stdout to events.jsonl, stderr to stderr.log
+  6. on SIGTERM (the worker's cancel) stops the unit: SIGTERM to the agent, SIGKILL after 10 s
+  7. prints one JSON line with the outcome: state, reason, exit code, peak memory, times
+
+It reads files the worker staged, but never follows a symlink while doing so, and never passes anything but fixed
+flags to the agents. Standard library only. Protects against the job user, not against the queue's owner.
+"""
+import json, os, re, signal, sqlite3, stat, subprocess, sys, time
+
+CONFIG = "/etc/autograph-agents.conf"
+JOB_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}")
+REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+AGENTS = ("claude", "codex")
+MODES = ("read", "edit")
+WAIT_EXIT = 75          # EX_TEMPFAIL: not enough memory yet, nothing was started
+REFUSE_EXIT = 78        # EX_CONFIG: this job can't run on this machine as it stands
+MAX_INPUT_BYTES = 64 * 1024 * 1024
+MAX_TASK_CHARS = 20000
+DEFAULTS = {
+    "queue_db": "", "staging": "", "runs": "/srv/agent-runs", "job_user": "agent", "runs_group": "agent-runs",
+    "claude": "", "codex": "", "gateway_url": "http://127.0.0.1:9100/mcp", "min_free_mb": "1536",
+    "memory_max": "1G", "cpu_quota": "200%", "tasks_max": "64", "nice": "10", "max_turns": "40",
+    "seconds_per_minute": "60", "socat": "/usr/bin/socat",
+    "blocked_paths": "/usr/lib/chromium /usr/bin/chromium /usr/bin/chromium-browser /opt/pw-browsers",
+}
+DENY_BASH = ["Bash(git push:*)", "Bash(curl:*)", "Bash(wget:*)", "Bash(ssh:*)", "Bash(scp:*)", "Bash(sftp:*)",
+             "Bash(rsync:*)", "Bash(nc:*)", "Bash(chromium:*)", "Bash(npx playwright:*)"]
+
+
+class Refused(Exception):
+    """The job can't run as asked; the message says why, in plain words."""
+
+
+def load_config(path=CONFIG):
+    cfg = dict(DEFAULTS)
+    for line in open(path, encoding="utf-8").read().splitlines():
+        line = line.split("#", 1)[0].strip()
+        if "=" in line:
+            k, v = (x.strip() for x in line.split("=", 1))
+            if k not in DEFAULTS:
+                raise SystemExit(f"{path}: unknown setting {k!r}")
+            cfg[k] = v
+    for k in ("queue_db", "staging", "runs", "claude", "codex"):
+        if not os.path.isabs(cfg[k]):
+            raise SystemExit(f"{path}: {k} must be an absolute path")
+    return cfg
+
+
+def open_beneath(base, *parts, directory=False):
+    """An fd for base/parts..., opened one component at a time without following any symlink."""
+    fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        for i, p in enumerate(parts):
+            if p in ("", ".", "..") or "/" in p:
+                raise Refused(f"bad path component {p!r}")
+            last = i == len(parts) - 1
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | (os.O_DIRECTORY if (directory or not last) else 0)
+            nfd = os.open(p, flags, dir_fd=fd)
+            os.close(fd); fd = nfd
+        st = os.fstat(fd)
+        if not (stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode)):
+            raise Refused("expected a " + ("folder" if directory else "regular file"))
+        return fd
+    except BaseException:
+        os.close(fd); raise
+
+
+def read_beneath(base, *parts, limit=MAX_INPUT_BYTES):
+    fd = open_beneath(base, *parts)
+    with os.fdopen(fd, "rb") as f:
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise Refused(f"{'/'.join(parts)} is larger than {limit // (1024 * 1024)} MB")
+    return data
+
+
+def read_job(cfg, job_id):
+    db = sqlite3.connect(f"file:{cfg['queue_db']}?mode=ro", uri=True, timeout=10)
+    db.row_factory = sqlite3.Row
+    row = db.execute("SELECT id, agent, mode, task, timeout_min, state, repo FROM jobs WHERE id=?", (job_id,)).fetchone()
+    db.close()
+    if not row:
+        raise Refused("no such job in the queue")
+    job = dict(row)
+    if job["state"] != "starting":
+        raise Refused(f"job is {job['state']!r}, not ready to start")
+    if job["agent"] not in AGENTS or job["mode"] not in MODES:
+        raise Refused("unknown agent or mode")
+    if not isinstance(job["timeout_min"], int) or not 1 <= job["timeout_min"] <= 60:
+        raise Refused("timeout must be 1 to 60 minutes")
+    if not isinstance(job["task"], str) or not job["task"].strip() or len(job["task"]) > MAX_TASK_CHARS:
+        raise Refused("task must be 1 to 20000 characters")
+    if job["repo"] and not REPO_NAME.fullmatch(job["repo"]):
+        raise Refused("bad repo name")
+    return job
+
+
+def mem_available_mb():
+    for line in open("/proc/meminfo", encoding="ascii"):
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) // 1024
+    return 0
+
+
+def memory_limits_on():
+    try:
+        return "memory" in open("/sys/fs/cgroup/cgroup.controllers", encoding="ascii").read().split()
+    except OSError:
+        return False
+
+
+def other_agents_mb():
+    """Memory held right now by other Claude Code and Codex processes (reported, never stopped)."""
+    total = 0
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            st = open(f"/proc/{pid}/status", encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        name = re.search(r"^Name:\s*(\S+)", st, re.M)
+        rss = re.search(r"^VmRSS:\s*(\d+)", st, re.M)
+        exe = ""
+        try:
+            exe = os.readlink(f"/proc/{pid}/exe")
+        except OSError:
+            pass
+        if rss and ((name and re.match(r"(claude|codex)", name.group(1))) or "/claude/" in exe or "/codex" in exe):
+            total += int(rss.group(1))
+    return total // 1024
+
+
+def gates(cfg, job):
+    """Checks that don't depend on how much memory is free right now."""
+    if job["mode"] == "edit" and not memory_limits_on():
+        raise Refused("edit jobs are off until kernel memory limits are on (cgroup_enable=memory and a reboot)")
+    if job["mode"] == "edit" and job["agent"] == "claude" and not os.access(cfg["socat"], os.X_OK):
+        raise Refused("Claude Code edit jobs need socat for their sandbox; it is not installed")
+    binary = cfg[job["agent"]]
+    if not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
+        raise Refused(f"the pinned {job['agent']} binary is missing")
+
+
+class Paths:
+    def __init__(self, cfg, job_id):
+        self.root = os.path.join(cfg["runs"], job_id)
+        self.inp, self.work, self.out, self.meta = (os.path.join(self.root, d) for d in ("in", "work", "out", ".job"))
+        self.events, self.stderr = os.path.join(self.root, "events.jsonl"), os.path.join(self.root, "stderr.log")
+        self.task, self.env = os.path.join(self.meta, "task.txt"), os.path.join(self.meta, "env")
+        self.mcp, self.settings = os.path.join(self.meta, "mcp.json"), os.path.join(self.meta, "settings.json")
+        self.bundle, self.final = os.path.join(self.meta, "repo.bundle"), os.path.join(self.out, "final.md")
+
+
+def claude_settings(cfg, job, p):
+    allow = [f"Read({p.inp}/**)", f"Write({p.out}/**)", f"Edit({p.out}/**)"] if job["mode"] == "edit" else [f"Read({p.inp}/**)"]
+    deny = ["WebFetch", "WebSearch"] + (DENY_BASH if job["mode"] == "edit" else [])
+    return {"permissions": {"allow": allow, "deny": deny, "defaultMode": "dontAsk"},
+            "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
+                        "network": {"allowedDomains": []}},
+            "autoUpdates": False, "env": {"DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1"}}
+
+
+def mcp_config(cfg):
+    return {"mcpServers": {"autograph": {"type": "http", "url": cfg["gateway_url"],
+                                          "headers": {"Authorization": "Bearer ${AUTOGRAPH_JOB_TOKEN}"}}}}
+
+
+def build_argv(cfg, job, p):
+    """The agent's command line: fixed flags only. The task arrives on stdin, never on the command line."""
+    edit = job["mode"] == "edit"
+    if job["agent"] == "claude":
+        tools = "Read,Grep,Glob,mcp__autograph" + (",Edit,Write,Bash" if edit else "")
+        return [cfg["claude"], "-p", "--output-format", "stream-json", "--verbose",
+                "--permission-mode", "dontAsk", "--allowedTools", tools, "--disallowedTools", "WebFetch,WebSearch",
+                "--strict-mcp-config", "--mcp-config", p.mcp, "--setting-sources", "", "--settings", p.settings,
+                "--no-session-persistence", "--max-turns", str(int(cfg["max_turns"]))]
+    argv = [cfg["codex"], "-a", "never", "-s", "workspace-write" if edit else "read-only",
+            "-c", "check_for_update_on_startup=false", "-c", 'web_search="disabled"',
+            "-c", "mcp_servers.autograph.url=" + json.dumps(cfg["gateway_url"]),
+            "-c", 'mcp_servers.autograph.bearer_token_env_var="AUTOGRAPH_JOB_TOKEN"']
+    if edit:
+        argv += ["-c", "sandbox_workspace_write.writable_roots=" + json.dumps([p.out]),
+                 "-c", "sandbox_workspace_write.network_access=false"]
+    return argv + ["exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
+                   "-C", p.work, "-o", p.final, "-"]
+
+
+def job_env(cfg, p):
+    home = os.path.expanduser("~" + cfg["job_user"])
+    return {"HOME": home, "USER": cfg["job_user"], "LOGNAME": cfg["job_user"], "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "LANG": "C.UTF-8", "CODEX_HOME": os.path.join(home, ".codex"), "DISABLE_AUTOUPDATER": "1",
+            "DISABLE_TELEMETRY": "1", "TMPDIR": "/tmp"}
+
+
+def state_from_unit(result, exit_status, cancelled, stalled=False):
+    """(state, reason) from systemd's Result= and the main process's exit status."""
+    if cancelled:
+        return "cancelled", "cancelled"
+    if result == "timeout":
+        return "timed out", "ran past the job's time limit"
+    if result == "oom-kill":
+        return "failed", "stopped at the job's memory cap"
+    if result == "success" and exit_status == 0:
+        return "done", ""
+    if result == "signal":
+        return "failed", "the agent was killed by a signal"
+    return "failed", f"the agent exited with code {exit_status}"
+
+
+class Launcher:
+    """The steps, as methods, so tests can run them unprivileged (a subclass replaces own() and run_unit())."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.cancelled = False
+
+    # -- ownership and privilege (root in production) --
+    def ids(self, name):
+        import grp, pwd
+        if name == "root":
+            return 0, 0
+        if name == "user":
+            pw = pwd.getpwnam(self.cfg["job_user"]); return pw.pw_uid, pw.pw_gid
+        if name == "runs":
+            return pwd.getpwnam(self.cfg["job_user"]).pw_uid, grp.getgrnam(self.cfg["runs_group"]).gr_gid
+        if name == "root-user":
+            return 0, pwd.getpwnam(self.cfg["job_user"]).pw_gid
+        if name == "root-runs":
+            return 0, grp.getgrnam(self.cfg["runs_group"]).gr_gid
+        raise KeyError(name)
+
+    def own(self, path, who, mode):
+        uid, gid = self.ids(who)
+        os.chown(path, uid, gid, follow_symlinks=False)
+        os.chmod(path, mode)
+
+    def as_job_user(self, argv, cwd):
+        uid, gid = self.ids("user")
+        return subprocess.run(argv, cwd=cwd, user=uid, group=gid, extra_groups=[], env=job_env(self.cfg, None),
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
+
+    # -- the job folder --
+    def write(self, path, data, who, mode):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data.encode("utf-8") if isinstance(data, str) else data)
+        self.own(path, who, mode)
+
+    def prepare(self, job):
+        cfg, jid = self.cfg, job["id"]
+        p = Paths(cfg, jid)
+        if os.path.lexists(p.root):
+            raise Refused("the job folder already exists")
+        os.mkdir(p.root, 0o700); self.own(p.root, "root-runs", 0o2751)   # the job can pass through, not list or rename
+        os.mkdir(p.meta, 0o700); self.own(p.meta, "root-user", 0o750)
+        os.mkdir(p.inp, 0o700)
+        staged = 0
+        try:
+            dfd = open_beneath(cfg["staging"], jid, "in", directory=True)
+        except FileNotFoundError:
+            dfd = None
+        if dfd is not None:
+            try:
+                for name in sorted(os.listdir(dfd)):
+                    if name.startswith(".") or "/" in name:
+                        continue
+                    data = read_beneath(cfg["staging"], jid, "in", name, limit=MAX_INPUT_BYTES - staged)
+                    staged += len(data)
+                    self.write(os.path.join(p.inp, name), data, "root-user", 0o640)
+            finally:
+                os.close(dfd)
+        self.own(p.inp, "root-user", 0o750)
+        for d in (p.work, p.out):                       # the job's own; the worker reads them through the group
+            os.mkdir(d, 0o700); self.own(d, "runs", 0o2750)
+        token = read_beneath(cfg["staging"], jid, "token", limit=4096).decode("ascii").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{20,200}", token):
+            raise Refused("the staged job token is malformed")
+        self.write(p.env, f"AUTOGRAPH_JOB_TOKEN={token}\n", "root", 0o600)     # systemd reads it; the job sees only its value
+        self.write(p.task, job["task"], "root-user", 0o640)
+        self.write(p.mcp, json.dumps(mcp_config(cfg), indent=1), "root-user", 0o640)
+        self.write(p.settings, json.dumps(claude_settings(cfg, job, p), indent=1), "root-user", 0o640)
+        for f in (p.events, p.stderr):
+            self.write(f, b"", "root-runs", 0o640)
+        if job["repo"]:
+            self.write(p.bundle, read_beneath(cfg["staging"], jid, "repo.bundle"), "root-user", 0o640)
+            r = self.as_job_user(["git", "clone", "--quiet", p.bundle, os.path.join(p.work, job["repo"])], p.work)
+            if r.returncode != 0:
+                raise Refused("could not clone the repo bundle: " + (r.stderr or "")[-300:])
+        return p
+
+    # -- running --
+    def unit_name(self, job):
+        return "autograph-job-" + job["id"]
+
+    def run_unit(self, job, p, argv):
+        """Run argv as the job user in a transient unit; returns (result, exit_status, peak_bytes)."""
+        cfg, unit = self.cfg, self.unit_name(job)
+        props = {"User": cfg["job_user"], "Group": cfg["job_user"], "UMask": "0027", "WorkingDirectory": p.work,
+                 "MemoryAccounting": "yes", "MemoryMax": cfg["memory_max"], "MemorySwapMax": "0",
+                 "CPUQuota": cfg["cpu_quota"], "TasksMax": cfg["tasks_max"], "Nice": cfg["nice"],
+                 "RuntimeMaxSec": str(job["timeout_min"] * int(cfg["seconds_per_minute"])), "TimeoutStopSec": "10",
+                 "KillMode": "control-group", "Type": "exec", "RemainAfterExit": "yes",
+                 "StandardInput": "file:" + p.task, "StandardOutput": "append:" + p.events,
+                 "StandardError": "append:" + p.stderr, "EnvironmentFile": p.env,
+                 "NoNewPrivileges": "yes", "PrivateTmp": "yes", "ProtectHome": "yes",
+                 "InaccessiblePaths": " ".join("-" + x for x in cfg["blocked_paths"].split())}
+        cmd = ["systemd-run", "--quiet", "--unit", unit, "--description", f"Autograph job {job['id']} ({job['agent']})"]
+        cmd += [f"--property={k}={v}" for k, v in props.items()]
+        cmd += [f"--setenv={k}={v}" for k, v in job_env(cfg, p).items()]
+        subprocess.run(cmd + ["--"] + argv, check=True, stdin=subprocess.DEVNULL, timeout=60)
+        emit({"event": "started", "unit": unit})
+        peak, show = 0, {}
+        while True:
+            time.sleep(1)
+            out = subprocess.run(["systemctl", "show", unit, "-p", "ActiveState,SubState,Result,ExecMainStatus,MemoryPeak"],
+                                 capture_output=True, text=True).stdout
+            show = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+            if show.get("MemoryPeak", "").isdigit():
+                peak = max(peak, int(show["MemoryPeak"]))
+            if self.cancelled:
+                subprocess.run(["systemctl", "stop", unit], timeout=60)
+                break
+            if show.get("SubState") == "exited" or show.get("ActiveState") in ("failed", "inactive"):
+                break
+        subprocess.run(["systemctl", "stop", unit], capture_output=True, timeout=60)
+        subprocess.run(["systemctl", "reset-failed", unit], capture_output=True, timeout=60)
+        status = show.get("ExecMainStatus", "")
+        return show.get("Result", ""), int(status) if status.lstrip("-").isdigit() else -1, peak
+
+    def launch(self, job_id):
+        if not JOB_ID.fullmatch(job_id or ""):
+            raise Refused("bad job id")
+        job = read_job(self.cfg, job_id)
+        gates(self.cfg, job)
+        free, need = self.free_mb(), int(self.cfg["min_free_mb"])
+        if free < need:
+            return {"state": "waiting for memory", "available_mb": free, "needed_mb": need,
+                    "other_agents_mb": self.other_agents_mb()}, WAIT_EXIT
+        p = self.prepare(job)
+        argv = build_argv(self.cfg, job, p)
+        started = time.time()
+        result, status, peak = self.run_unit(job, p, argv)
+        state, reason = state_from_unit(result, status, self.cancelled)
+        return {"state": state, "reason": reason, "result": result, "exit_code": status,
+                "peak_memory_mb": round(peak / 1048576, 1) if peak else None,
+                "started": started, "ended": time.time(), "memory_limits": memory_limits_on()}, 0
+
+    def free_mb(self):
+        return mem_available_mb()
+
+    def other_agents_mb(self):
+        return other_agents_mb()
+
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\n"); sys.stdout.flush()
+
+
+def main(argv, launcher=None):
+    if len(argv) != 2:
+        emit({"state": "failed", "reason": "usage: autograph-agent-launch JOB_ID"}); return 64
+    try:
+        lx = launcher or Launcher(load_config())
+    except (OSError, SystemExit) as e:
+        emit({"state": "failed", "reason": f"launcher config: {e}"}); return REFUSE_EXIT
+
+    def stop(signum, _frame):
+        lx.cancelled = True
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, stop)
+    try:
+        out, code = lx.launch(argv[1])
+    except Refused as e:
+        emit({"state": "failed", "reason": str(e)}); return REFUSE_EXIT
+    except (OSError, sqlite3.Error, subprocess.SubprocessError) as e:
+        emit({"state": "failed", "reason": f"launcher: {type(e).__name__}: {str(e)[:300]}"}); return 1
+    emit(out)
+    return code
+
+
+if __name__ == "__main__":
+    if os.geteuid() != 0:
+        emit({"state": "failed", "reason": "the launcher must run as root (through its sudo rule)"}); sys.exit(REFUSE_EXIT)
+    os.umask(0o077)
+    sys.exit(main(sys.argv))

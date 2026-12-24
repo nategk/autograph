@@ -1,7 +1,10 @@
 """Autograph gateway: the only service reachable from the internet. It is a single-user OAuth 2.1 authorization server
 (passkey sign-in, PKCE, dynamic client registration, rotating refresh tokens) and a token-checking proxy to the hub.
 It knows nothing about tools or notes: it checks the token, tells the hub what the token allows (X-Autograph-Scope),
-and turns the hub's "needs write" answer into an OAuth insufficient_scope step-up. See docs/architecture.md."""
+which app is calling (X-Autograph-Client) and which grant (X-Autograph-Token-Id), and turns the hub's "needs write" or
+"needs run" answer into an OAuth insufficient_scope step-up. It sets those three headers itself and never forwards a
+client's copies. autograph:run (start jobs on the server) is never ticked for you on the consent screen.
+See docs/architecture.md."""
 from autograph.core import settings  # noqa: F401  (loads ~/.config/autograph/env)
 import html
 import os, json, secrets, base64, hashlib, re
@@ -15,16 +18,17 @@ from webauthn import (generate_registration_options, verify_registration_respons
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 from webauthn.helpers.structs import (UserVerificationRequirement, AuthenticatorSelectionCriteria,
     ResidentKeyRequirement, PublicKeyCredentialDescriptor)
-from .store import db, h, now, meta, set_meta
+from .store import db, h, now, meta, set_meta, token_id
 
 ISSUER = os.environ["AUTOGRAPH_ISSUER"].rstrip("/")
 RP_ID = os.environ["AUTOGRAPH_RP_ID"]
 ORIGINS = [o.strip() for o in os.environ["AUTOGRAPH_ORIGINS"].split(",")]
 HUB = os.environ.get("AUTOGRAPH_HUB_URL", "http://127.0.0.1:9101").rstrip("/")   # the hub, on loopback
 RESOURCE = ISSUER + "/mcp"
-SP = os.environ.get("AUTOGRAPH_SCOPE_PREFIX", "autograph")   # OAuth scopes are <prefix>:read and <prefix>:write
-SCOPES = [f"{SP}:read", f"{SP}:write"]
-DEFAULT_SCOPE = " ".join(SCOPES)
+SP = os.environ.get("AUTOGRAPH_SCOPE_PREFIX", "autograph")   # OAuth scopes are <prefix>:read, :write and :run
+SCOPES = [f"{SP}:read", f"{SP}:write", f"{SP}:run"]
+DEFAULT_SCOPE = " ".join(SCOPES[:2])            # run is only ever granted when ticked on the consent screen
+SCOPE_LABEL = {"read": "read", "write": "write", "run": "run jobs on the server (Claude Code, Codex)"}
 APP = os.environ.get("AUTOGRAPH_APP_NAME", "Autograph")
 ALLOWED_REDIRECT_HOSTS = {"claude.ai","claude.com","www.claude.ai","chatgpt.com","chat.openai.com","platform.openai.com"} | {
     h.strip() for h in os.environ.get("AUTOGRAPH_REDIRECT_HOSTS", "").split(",") if h.strip()}   # extra https app hosts allowed to connect
@@ -130,7 +134,8 @@ def authorize(request: Request):
     if not c.execute("SELECT 1 FROM credentials").fetchone(): return HTMLResponse("No passkey enrolled yet.", status_code=400)
     txn = secrets.token_urlsafe(24)
     PENDING[txn] = {"client_id": cl["client_id"], "redirect_uri": ru, "challenge": q["code_challenge"], "state": q.get("state", ""), "exp": now()+600}
-    boxes = "".join(f'<label><input type=checkbox name=s value="{s}" {"checked" if s in req else ""}> {s.split(":")[1]}</label>' for s in SCOPES)
+    boxes = "".join(f'<label><input type=checkbox name=s value="{s}" {"checked" if (s in req or s == SCOPES[0]) and s != SCOPES[2] else ""}> '
+                    f'{html.escape(SCOPE_LABEL[s.split(":")[1]])}</label>' for s in SCOPES)
     body = f'<p><b>{cl["name"].replace("<","")}</b> wants access to your {html.escape(APP)}.</p>{boxes}<button id=go>Approve with passkey</button>'
     js = f"""document.getElementById('go').onclick=async()=>{{try{{
 const o=await post('webauthn/auth/options',{{txn:{json.dumps(txn)}}});
@@ -263,13 +268,18 @@ async def _proxy(request: Request):
     if not row or row["revoked"] or row["expires"] < now(): return _unauth()
     scopes = row["scope"].split()
     if SCOPES[0] not in scopes: return _unauth(SCOPES[0], 403)
-    allowed = "read write" if SCOPES[1] in scopes else "read"
+    allowed = " ".join(["read"] + [n for n, s in (("write", SCOPES[1]), ("run", SCOPES[2])) if s in scopes])
     hdr = {k: v for k, v in request.headers.items() if k.lower() in ("content-type", "accept", "mcp-session-id", "mcp-protocol-version", "last-event-id")}
-    hdr["X-Autograph-Scope"] = allowed          # set here only; whatever a client sent under that name is never forwarded
+    cl_row = db().execute("SELECT name FROM clients WHERE client_id=?", (row["client_id"],)).fetchone()
+    # set here only; whatever a client sent under these names is never forwarded (only the names above pass)
+    hdr["X-Autograph-Scope"] = allowed
+    hdr["X-Autograph-Client"] = re.sub(r"[^\w .@()+-]", "", cl_row["name"] if cl_row else row["client_id"])[:80] or "client"
+    hdr["X-Autograph-Token-Id"] = token_id(row["family"])
     cl = httpx.AsyncClient(timeout=httpx.Timeout(60, read=None))
     up = await cl.send(cl.build_request(request.method, HUB + "/mcp", headers=hdr, content=await request.body()), stream=True)
-    if up.status_code == 403 and up.headers.get("x-autograph-needs") == "write":
-        await up.aclose(); await cl.aclose(); return _unauth(SCOPES[1], 403)
+    need = up.headers.get("x-autograph-needs") if up.status_code == 403 else None
+    if need in ("write", "run"):
+        await up.aclose(); await cl.aclose(); return _unauth(SCOPES[1] if need == "write" else SCOPES[2], 403)
     keep = {k: v for k, v in up.headers.items() if k.lower() in ("content-type", "mcp-session-id", "cache-control")}
     async def close(): await up.aclose(); await cl.aclose()
     return StreamingResponse(up.aiter_raw(), status_code=up.status_code, headers=keep, background=BackgroundTask(close))

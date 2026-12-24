@@ -9,11 +9,14 @@ The gateway is the only place tokens are checked. It tells the hub what a token 
 header, which it always sets itself and never copies from a client. The hub trusts that header because only loopback
 can reach it, which is the same trust Basic Memory already places in loopback: anyone with a shell on the server can
 read the data folder anyway. Write tools need the write scope; a read-only token gets an OAuth step-up instead.
+Tools that start jobs on the server need the run scope, which the consent screen never ticks for you; apps without it
+don't see those tools. A job runs as its own Linux user that can't read your home folder, reaches only the gateway and
+HTTPS (an nftables rule by user id; the hub and Basic Memory are blocked), and uses a token minted for that one job.
 
 ## Who can get in
 
 The gateway is a single-user OAuth 2.1 authorization server. Apps register themselves (dynamic client registration),
-then you approve each one with your passkey and choose read or read and write. Codes are single use with PKCE; access
+then you approve each one with your passkey and choose read, write and (rarely) run. Codes are single use with PKCE; access
 and refresh tokens are stored as hashes, rotate on use, and can be revoked per app. Enrollment of a new passkey needs a
 one-time link printed by `autograph gateway enroll` on the server itself, valid for 15 minutes.
 

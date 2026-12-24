@@ -10,7 +10,7 @@ from autograph.core import toml
 PACKAGE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONNECTORS = os.path.join(PACKAGE, "connectors")
 REQUIRED = ("name", "title", "type", "platform", "access", "brings_in", "status")
-PLATFORM = ("any", "macos")      # what the code needs to read its source, not where it is deployed
+PLATFORM = ("any", "macos", "linux")   # what the code needs (macOS apps, Linux systemd), not where it is deployed
 ACCESS = ("read", "read-write")
 STATUS = ("stable", "needs-external", "planned")
 
