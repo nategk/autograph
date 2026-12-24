@@ -1,5 +1,6 @@
 """A stand-in for Claude Code and Codex in tests. argv[1] says which; the task (on stdin) says what to do:
-SLEEP n, HANG, ALLOC mb, FAIL, WRITE (out/report.txt), COMMIT (a commit in each repo under work/). It answers with what it
+SLEEP n, HANG, ALLOC mb, FAIL, WRITE (out/report.txt), COMMIT (a commit in each repo under work/), BRANCH name
+(a new branch in each repo). It answers with what it
 could see: the input files, the repos in work/, whether it got a job token, and whether its flags looked right."""
 import json, os, subprocess, sys, time
 
@@ -29,10 +30,14 @@ for i, w in enumerate(words):
         print("failing on purpose", file=sys.stderr); sys.exit(3)
     elif w == "WRITE":
         open(os.path.join(root, "out", "report.txt"), "w").write("report body\n")
+    elif w == "BRANCH":
+        for r in os.listdir("."):
+            if os.path.isdir(os.path.join(r, ".git")):
+                subprocess.run(["git", "-C", r, "checkout", "-qb", words[i + 1]], check=True)
     elif w == "COMMIT":
         for r in os.listdir("."):
             if os.path.isdir(os.path.join(r, ".git")):
-                open(os.path.join(r, "new.txt"), "w").write("new\n")
+                open(os.path.join(r, "new.txt"), "a").write(f"new {i}\n")
                 g = ["git", "-C", r, "-c", "user.email=job@example.test", "-c", "user.name=job"]
                 subprocess.run(g + ["add", "new.txt"], check=True); subprocess.run(g + ["commit", "-qm", "job commit"], check=True)
 

@@ -11,7 +11,10 @@ can reach it, which is the same trust Basic Memory already places in loopback: a
 read the data folder anyway. Write tools need the write scope; a read-only token gets an OAuth step-up instead.
 Tools that start jobs on the server need the run scope, which the consent screen never ticks for you; apps without it
 don't see those tools. A job runs as its own Linux user that can't read your home folder, reaches only the gateway and
-HTTPS (an nftables rule by user id; the hub and Basic Memory are blocked), and uses a token minted for that one job.
+HTTPS (an nftables rule by user id; the hub and Basic Memory are blocked), and uses a token minted for that one job. The
+hub holds a job's deletes, moves, `_meta/` edits and anything past 25 notes for your yes, refuses other writes, and keeps
+each note as it was before the job changed it (`agent_undo`). The job never pushes: the worker pushes its branches, and a
+push to the default branch waits for your yes. The name `pi-jobs` is reserved, so no app can register as the job client.
 
 ## Who can get in
 

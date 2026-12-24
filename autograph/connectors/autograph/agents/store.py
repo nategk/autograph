@@ -2,6 +2,8 @@
 
 States: queued, waiting for memory, starting, running, done, failed, timed out, cancelled, waiting for approval.
 ("starting" is the worker's hand-off to the launcher, which refuses any job not in that state.)
+Two more tables hold what a job did to things outside its folder: `changes` (each note its token wrote, with the note as
+it was before, for agent_undo) and `steps` (major steps held for the owner's yes: kind, plain summary, exact detail).
 Limits: at most MAX_WAITING jobs queued or waiting for memory, and MAX_PER_DAY jobs in any 24 hours."""
 import json, os, secrets, sqlite3, time
 
@@ -14,6 +16,7 @@ MAX_WAITING, MAX_PER_DAY = 5, 30
 WAITING = ("queued", "waiting for memory")
 ACTIVE = ("starting", "running")
 FINAL = ("done", "failed", "timed out", "cancelled")
+APPROVAL = "waiting for approval"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs(
   id TEXT PRIMARY KEY, created REAL NOT NULL, agent TEXT NOT NULL, mode TEXT NOT NULL, task TEXT NOT NULL,
@@ -23,7 +26,17 @@ CREATE TABLE IF NOT EXISTS jobs(
   exit_code INTEGER, peak_memory_mb REAL, progress TEXT, launcher_pid INTEGER, cancel INTEGER NOT NULL DEFAULT 0,
   token_id TEXT, outcome TEXT, note TEXT);
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, created);
+CREATE TABLE IF NOT EXISTS changes(
+  job_id TEXT NOT NULL, path TEXT NOT NULL, existed INTEGER NOT NULL, before BLOB, after_hash TEXT, at REAL NOT NULL,
+  PRIMARY KEY(job_id, path));
+CREATE TABLE IF NOT EXISTS steps(
+  job_id TEXT NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, summary TEXT NOT NULL, detail TEXT NOT NULL,
+  created REAL NOT NULL, state TEXT NOT NULL DEFAULT 'held', result TEXT, PRIMARY KEY(job_id, n));
 """
+# columns added after the first release of the table (added in place on an existing queue)
+LATER = {"proposal": "TEXT", "proposed_at": "REAL", "approved_at": "REAL", "approved_by": "TEXT", "pushed": "TEXT",
+         "undone_at": "REAL", "undo": "TEXT"}
+APPROVAL_HOURS = 24
 
 
 class Full(Exception):
@@ -37,6 +50,10 @@ def connect(path=None):
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA journal_mode=WAL")
     c.executescript(SCHEMA)
+    have = {r[1] for r in c.execute("PRAGMA table_info(jobs)")}
+    for col, kind in LATER.items():
+        if col not in have:
+            c.execute(f"ALTER TABLE jobs ADD COLUMN {col} {kind}")
     try:
         os.chmod(path, 0o600)
     except OSError:
@@ -121,3 +138,57 @@ def request_cancel(c, jid, now=None):
     elif job["state"] in ("waiting for memory",) + ACTIVE:
         update(c, jid, cancel=1)
     return get(c, jid)["state"]
+
+
+def by_token(c, token_id):
+    """The job a job token belongs to (the worker records the token id when it mints it), or None."""
+    if not token_id:
+        return None
+    r = c.execute("SELECT * FROM jobs WHERE token_id=?", (token_id,)).fetchone()
+    return dict(r) if r else None
+
+
+def changes(c, jid):
+    return [dict(r) for r in c.execute("SELECT * FROM changes WHERE job_id=? ORDER BY at, path", (jid,))]
+
+
+def steps(c, jid, state=None):
+    q, args = "SELECT * FROM steps WHERE job_id=?", [jid]
+    if state:
+        q += " AND state=?"; args.append(state)
+    out = [dict(r) for r in c.execute(q + " ORDER BY n", args)]
+    for s in out:
+        s["detail"] = json.loads(s["detail"])
+    return out
+
+
+def hold(c, jid, kind, summary, detail, now=None):
+    """Record a major step for the owner's yes. Returns its number (1, 2, ...)."""
+    c.execute("BEGIN IMMEDIATE")
+    try:
+        n = c.execute("SELECT COALESCE(MAX(n), 0) + 1 FROM steps WHERE job_id=?", (jid,)).fetchone()[0]
+        c.execute("INSERT INTO steps(job_id, n, kind, summary, detail, created) VALUES(?,?,?,?,?,?)",
+                  (jid, n, kind, summary, json.dumps(detail, sort_keys=True), now or time.time()))
+        c.execute("COMMIT")
+    except BaseException:
+        c.execute("ROLLBACK")
+        raise
+    return n
+
+
+def digest(held):
+    """A fingerprint of a proposal: exactly these steps, in this order."""
+    import hashlib
+    body = json.dumps([[s["n"], s["kind"], s["summary"], s["detail"]] for s in held], sort_keys=True)
+    return "p" + hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
+
+
+def forget(c, before):
+    """Retention: drop jobs (and their logs of changes and steps) that ended before this time. Returns how many."""
+    ids = [r[0] for r in c.execute(f"SELECT id FROM jobs WHERE ended IS NOT NULL AND ended < ? AND state IN ({','.join('?' * len(FINAL))})",
+                                   (before,) + FINAL)]
+    for jid in ids:
+        for t in ("changes", "steps"):
+            c.execute(f"DELETE FROM {t} WHERE job_id=?", (jid,))
+        c.execute("DELETE FROM jobs WHERE id=?", (jid,))
+    return len(ids)

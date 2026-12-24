@@ -78,6 +78,13 @@ launcher (`deploy/linux/agents/`), as a separate Linux user, under a memory cap 
 only the gateway and HTTPS. Each job gets its own token from `autograph gateway job-token`, never wider than the asking
 app's grant and never including `run`, revoked when the job ends.
 
+The hub applies the connector's guard (`guard = "guard"` in its manifest) to every call made with a job token: reads
+pass; a job may create and edit up to 25 notes, addressed by file path, and the note as it was is kept first so
+`agent_undo` can put it back; deleting or moving notes, a 26th note and anything under `_meta/` are held as major
+steps (not run) and the finished job waits for one yes in the chat that asked (`agent_approve`, once, within 24 hours,
+refused if a note or commit changed since). After an edit job on a repo the worker, not the job, pushes its branches as
+`pi-run/<job>/<branch>` with draft PRs; commits on the default branch wait for a yes like any other major step.
+
 ## Data flow
 
 | Piece | Role |

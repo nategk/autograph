@@ -6,7 +6,9 @@ runs it reads progress from the job folder, passes on a cancel (SIGTERM to the l
 stops a job whose output has not grown for STALL minutes. When memory is short the launcher starts nothing; the job
 waits, rechecked every 30 s for up to 30 minutes. Afterwards it records the outcome, revokes the token and, when
 asked, files a summary note. It never stops other sessions. If the worker restarts mid-job, that job is marked
-interrupted.
+interrupted. After an edit job on a repo it pushes the job's branches and opens draft PRs (publish.py). A finished job
+with major steps held (by the hub's guard, or a push to the default branch) ends "waiting for approval": one
+proposal, run only by agent_approve.
 
 Settings (environment or ~/.config/autograph/env):
   AUTOGRAPH_AGENTS_LAUNCHER  the launcher command      default: sudo -n /usr/local/sbin/autograph-agent-launch
@@ -16,7 +18,7 @@ import json, os, queue, shlex, signal, subprocess, sys, threading, time
 
 from autograph.core import settings
 
-from . import adapters, inputs, results, store
+from . import adapters, inputs, publish, results, store
 
 LAUNCHER = shlex.split(os.environ.get("AUTOGRAPH_AGENTS_LAUNCHER") or "sudo -n /usr/local/sbin/autograph-agent-launch")
 RUNS = os.environ.get("AUTOGRAPH_AGENTS_RUNS") or "/srv/agent-runs"
@@ -188,13 +190,39 @@ def finish(c, jid, outcome):
         import shutil
         shutil.rmtree(d, ignore_errors=True)
     job = store.get(c, jid)
-    if job["save_note"] and job["state"] in store.FINAL:
+    propose(c, job)
+    job = store.get(c, jid)
+    if job["save_note"] and job["state"] in store.FINAL + (store.APPROVAL,):
         try:
             store.update(c, jid, note=save_note(job))
         except OSError as e:
             log(f"job {jid}: could not save its note: {e}")
     log(f"job {jid}: {job['state']}{' (' + job['reason'] + ')' if job.get('reason') else ''}")
     return store.get(c, jid)
+
+
+def propose(c, job):
+    """A done job: push its branches, then gather every held major step into one proposal. Any other end: drop them."""
+    jid = job["id"]
+    if job["state"] == "done" and job["mode"] == "edit" and job.get("repo"):
+        src = inputs.repos().get(job["repo"])
+        if src:
+            try:
+                pushed = publish.publish(c, job, folder(jid), src)
+            except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+                pushed = [{"error": f"could not publish: {e}"}]
+            store.update(c, jid, pushed=json.dumps(pushed))
+            for p in pushed:
+                log(f"job {jid}: " + (f"pushed {p['branch']}" + (f", draft PR {p['pr']}" if p.get("pr") else "")
+                                      if "commits" in p and "error" not in p else f"not pushed: {p}"))
+    held = store.steps(c, jid, "held")
+    if not held:
+        return
+    if job["state"] != "done":
+        c.execute("UPDATE steps SET state='dropped', result='the job did not finish' WHERE job_id=? AND state='held'", (jid,))
+        return
+    store.update(c, jid, state=store.APPROVAL, proposal=store.digest(held), proposed_at=time.time(),
+                 reason=f"{len(held)} major step{'s' * (len(held) != 1)} waiting for a yes")
 
 
 def save_note(job):

@@ -18,7 +18,7 @@ from webauthn import (generate_registration_options, verify_registration_respons
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 from webauthn.helpers.structs import (UserVerificationRequirement, AuthenticatorSelectionCriteria,
     ResidentKeyRequirement, PublicKeyCredentialDescriptor)
-from .store import db, h, now, meta, set_meta, token_id
+from .store import db, h, now, meta, set_meta, token_id, JOB_CLIENT
 
 ISSUER = os.environ["AUTOGRAPH_ISSUER"].rstrip("/")
 RP_ID = os.environ["AUTOGRAPH_RP_ID"]
@@ -99,10 +99,13 @@ async def register(request: Request):
     uris = body.get("redirect_uris")
     if not isinstance(uris, list) or not uris or not all(isinstance(u, str) and redirect_ok(u) for u in uris):
         return err("invalid_redirect_uri", "redirect_uri host not allowed")
+    name = str(body.get("client_name", "client"))[:80]
+    if re.sub(r"[^\w .@()+-]", "", name).strip().lower() == JOB_CLIENT:   # reserved: the hub applies job rules to it
+        return err("invalid_client_metadata", f"client_name {JOB_CLIENT!r} is reserved")
     c = db()
     c.execute("DELETE FROM clients WHERE created < ? AND client_id NOT IN (SELECT client_id FROM tokens)", (now()-86400,))
     if c.execute("SELECT COUNT(*) FROM clients").fetchone()[0] >= 100: return err("invalid_client_metadata", "too many clients", 429)
-    cid = "autograph-" + secrets.token_urlsafe(16); name = str(body.get("client_name", "client"))[:80]
+    cid = "autograph-" + secrets.token_urlsafe(16)
     c.execute("INSERT INTO clients VALUES(?,?,?,?)", (cid, name, json.dumps(uris), now())); c.commit()
     return JSONResponse({"client_id": cid, "client_id_issued_at": now(), "client_name": name, "redirect_uris": uris,
         "token_endpoint_auth_method": "none", "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"]}, status_code=201)

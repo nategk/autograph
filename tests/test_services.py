@@ -43,6 +43,7 @@ def hub(monkeypatch):
                                        "demo_job": (job, lambda a, ctx: ctx, "demo")})
     monkeypatch.setattr(mod.httpx, "AsyncClient", client_for(notes_app()))
     monkeypatch.setattr(mod, "NOTES", "http://loopback")
+    monkeypatch.setattr(mod, "GUARDS", [])             # job-token rules are tested in test_agents_steps.py
     return mod
 
 

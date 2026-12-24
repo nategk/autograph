@@ -8,6 +8,8 @@
      is missing the hub answers 403 with X-Autograph-Needs: <it>, and the gateway turns that into an OAuth step-up.
      The gateway also sends X-Autograph-Client (the app's registered name) and X-Autograph-Token-Id (a stable id for
      the app's grant); tools that ask for context get them (autograph/core/mcp.py).
+  4. Applies connector guards (`guard = "guard"` in a connector.toml): for callers a guard claims (job tokens), every
+     tool call goes through the guard's before() and after(), whichever service serves the tool. It fails closed.
 
 The hub knows nothing about sign-in, tokens or OAuth; the gateway knows nothing about tools. Settings:
   AUTOGRAPH_NOTES_URL        Basic Memory's MCP base URL (loopback)          default http://127.0.0.1:8765
@@ -51,6 +53,27 @@ def load_providers(connectors=None):
 
 
 TOOLS = load_providers()
+
+
+def load_guards(connectors=None):
+    """Guard modules from connector manifests. Unlike tools, a guard that fails to load stops the hub: rules that
+    silently vanish would let a job do what they forbid."""
+    out = []
+    for s in (manifest.connectors() if connectors is None else connectors):
+        mod = s.guard_module()
+        if mod:
+            out.append(importlib.import_module(mod))
+    return out
+
+
+GUARDS = load_guards()
+
+
+def guard_for(ctx):
+    for g in GUARDS:
+        if g.claims(ctx):
+            return g
+    return None
 
 
 def read_only(name):
@@ -148,6 +171,12 @@ async def _answer(request, body, msgs, single, allowed):
     need = missing(msgs, allowed)
     if need:
         return Response(status_code=403, headers={"X-Autograph-Needs": need})
+    ctx = context(request, allowed)
+    guard = guard_for(ctx) if GUARDS else None
+    if guard and any(isinstance(m, dict) and m.get("method") == "tools/call" for m in msgs):
+        if not single:
+            return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "send tool calls one at a time"}})
+        return await _guarded(request, body, single, guard, ctx)
     if single and single.get("method") == "server/discover":
         # newer clients probe this first; Basic Memory answers HTTP 400, which they treat as fatal. "Method not found" lets them fall back to initialize.
         return JSONResponse({"jsonrpc": "2.0", "id": single.get("id"), "error": {"code": -32601, "message": "Method not found"}})
@@ -169,6 +198,37 @@ async def _answer(request, body, msgs, single, allowed):
         await up.aclose(); await cl.aclose()
     return StreamingResponse(up.aiter_raw(), status_code=up.status_code, headers={k: v for k, v in up.headers.items() if k.lower() in PASS_RESP},
                              background=BackgroundTask(close))
+
+
+async def _guarded(request, body, single, guard, ctx):
+    """One tool call from a caller a guard claims: ask before(), run it (buffered, so the outcome is known), tell after()."""
+    p = single.get("params") or {}
+    name, args, need = p.get("name"), p.get("arguments") or {}, permission(p.get("name"))
+    def reply(result):
+        return JSONResponse({"jsonrpc": "2.0", "id": single.get("id"), "result": result})
+    try:
+        verdict = await asyncio.to_thread(guard.before, name, args, ctx, need)
+    except Exception as e:
+        log.warning("hub: guard refused %s (%s: %s)", name, type(e).__name__, str(e)[:200])
+        return reply(mcp.text_result("refused: this call could not be checked", error=True))
+    if verdict is not None:
+        return reply(verdict)
+    if name in TOOLS:
+        d, handler, _src = TOOLS[name]
+        res = await asyncio.to_thread(mcp.call, d, handler, args, ctx)
+        ok = not res.get("isError")
+        resp = reply(res)
+    else:
+        hdr = {k: v for k, v in request.headers.items() if k.lower() in PASS_REQ}
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60, read=300)) as cl:
+            r = await cl.send(cl.build_request(request.method, NOTES + "/mcp", headers=hdr, content=body))
+        ok = r.status_code == 200 and mcp.succeeded(r.content, r.headers.get("content-type", ""))
+        resp = Response(content=r.content, status_code=r.status_code, headers={k: v for k, v in r.headers.items() if k.lower() in PASS_RESP})
+    try:
+        await asyncio.to_thread(guard.after, name, args, ctx, need, ok)
+    except Exception as e:
+        log.warning("hub: guard after %s failed (%s: %s)", name, type(e).__name__, str(e)[:200])
+    return resp
 
 
 @app.get("/health")
