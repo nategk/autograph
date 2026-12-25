@@ -70,7 +70,7 @@ can also add, update, move or send, always through checked writes. No connector 
 | chats | `claude-code` | any | read-write | Memory and transcripts; files new memory notes into topic folders |
 | chats | `claude-exports`, `claude-duet-exports`, `chatgpt-exports` | any | read | Chat export files |
 | contacts | `google-contacts` | any | read-write | Contacts mirror; checked adds and updates; contact tools |
-| files | `apple-icloud-drive` | any | read | Document text index and folder finding aids; file tools |
+| files | `apple-icloud-drive` | any | read-write | Index of every file by what it says or shows; file tools to find, read, move, rename, copy, create and trash, with previews and undo |
 | films | `letterboxd` | any | read | Films, ratings, watchlist, reviews |
 | finance | `cards` | any | read | Card credits used and left, points balances, a Medallion MQD estimate and a monthly statement check, from Quicken, local mail indexes and the document index; card tools |
 | finance | `quicken` | any | read | Quicken for Mac accounts, transactions, categories and payees from its automatic backups, kept outside the data folder; finance tools |
@@ -78,6 +78,7 @@ can also add, update, move or send, always through checked writes. No connector 
 | music | `spotify` | any | read | Plays, playlists, liked songs, history |
 | notes | `apple-notes` | macos | read | Notes, one-way mirror |
 | places | `google-maps` | any | read | Saved place lists |
+| system | `autograph-status` | any | read | Nothing: reports running services, jobs and indexing progress |
 | tasks | `apple-reminders` | macos | read-write | Reminders lists; new reminders written back |
 
 ## Quick start
@@ -101,6 +102,8 @@ for the Apple connectors.
 autograph connectors [--check]           list connectors by type: platform and access label (--check validates)
 autograph run CONNECTOR [SCRIPT] [ARGS]  run a connector now
 autograph jobs tick|list|run|check       the scheduler
+autograph files ...                      find and organise iCloud Drive files (changes can be undone)
+autograph status [--watch]               services, jobs and indexing progress
 autograph vault scrub|status|triage      the vault filter
 autograph index                          rebuild every folder's _index.md
 autograph sync git|mirror|keychain       syncs

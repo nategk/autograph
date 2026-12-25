@@ -24,7 +24,8 @@ single-board computer to a VPS. Its name in `jobs.toml` is `server` unless you s
    your passkey.
 10. **Optional.** Name `mirror` in `locations.toml` (a folder, or an rclone remote you set up with `rclone config`) and
    enable the `mirror` job. For the iCloud Drive document index, name `icloud-documents` and install
-   `deploy/linux/autograph-icloud-index.service`.
+   `deploy/linux/autograph-icloud-index.service`; for pictures, video and design files too, add
+   `deploy/linux/autograph-icloud-images.service`.
 
 On a server with several users or machines, give each machine its own `AUTOGRAPH_HOST` and add the same cron line; jobs
 then go wherever their `host` says.
