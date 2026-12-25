@@ -164,3 +164,19 @@ def test_chat_tools_preview_over_limit(drive, monkeypatch):
     names = {d['name'] for d in t.TOOLS}
     assert {'files_find', 'files_list', 'files_move', 'files_trash', 'files_undo', 'files_apply'} <= names
     assert all(d['annotations']['readOnlyHint'] is (d['name'] in t.READ_ONLY) for d in t.TOOLS)
+
+
+def test_busy_index_does_not_lose_the_change(drive):
+    m, cat, state = drive
+    holder = sqlite3.connect(cat); holder.execute('BEGIN IMMEDIATE')      # a refresh holding the write lock
+    with patch.object(ops, 'index_dbs') as dbs:
+        import contextlib
+        @contextlib.contextmanager
+        def quick():
+            c = sqlite3.connect(cat, timeout=0.2); yield c, None; c.close()
+        dbs.side_effect = quick
+        r = ops.run_plan([{'op': 'mv', 'from': 'Downloads/IMG_1.jpg', 'to': 'Desktop/'}])
+    holder.rollback(); holder.close()
+    assert r['counts'] == {'done': 1} and r['index_behind'] == ['Desktop/IMG_1.jpg']
+    assert (m / 'Desktop/IMG_1.jpg').exists()
+    assert ops.history(1)[0]['done'] == 1       # logged, so it can be undone

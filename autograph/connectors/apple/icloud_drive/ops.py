@@ -81,8 +81,8 @@ def log_db():
 @contextlib.contextmanager
 def index_dbs():
     """Writable catalog (+ text index when present). Changes commit together per operation."""
-    cat = sqlite3.connect(CAT, timeout=30)
-    cat.execute("PRAGMA busy_timeout=30000")
+    cat = sqlite3.connect(CAT, timeout=60)
+    cat.execute("PRAGMA busy_timeout=60000")
     txt = None
     if TEXT.exists():
         txt = sqlite3.connect(TEXT, timeout=30)
@@ -403,6 +403,19 @@ def verify(items):
             it["live"] = e
 
 
+def _index_one(cat, txt, it):
+    live = it.get("live")
+    if it["op"] == "mv":
+        index_move(cat, txt, it["src"], it["dst"], it["is_dir"], live)
+    elif it["op"] == "trash":
+        index_remove(cat, it["src"])
+    elif it["op"] == "cp":
+        index_copy(cat, txt, it["src"], it["dst"], it["is_dir"], live)
+    elif it["op"] in ("mkdir", "put"):
+        with cat:
+            insert_row(cat, it["dst"], live or {"IsDir": it["op"] == "mkdir", "Size": it["size"]})
+
+
 def apply(items, caller="cli", batch=None, kind_prefix=""):
     """Run already-expanded items. Returns a result dict with the batch id. Index and log are updated per item."""
     if not mount_ok():
@@ -410,6 +423,7 @@ def apply(items, caller="cli", batch=None, kind_prefix=""):
     batch = batch or new_id("b")
     with batch_lock(), contextlib.closing(log_db()) as log, index_dbs() as (cat, txt):
         stopped = None
+        index_behind = []
         # trash first records what the index knew, so undo can restore it
         for it in items:
             if it["op"] == "trash":
@@ -449,16 +463,11 @@ def apply(items, caller="cli", batch=None, kind_prefix=""):
         for seq, it in enumerate(items):
             st = it.get("state", "not_run")
             if st == "done":
-                live = it.get("live")
-                if it["op"] in ("mv",):
-                    index_move(cat, txt, it["src"], it["dst"], it["is_dir"], live)
-                elif it["op"] == "trash":
-                    index_remove(cat, it["src"])
-                elif it["op"] == "cp":
-                    index_copy(cat, txt, it["src"], it["dst"], it["is_dir"], live)
-                elif it["op"] in ("mkdir", "put"):
-                    with cat:
-                        insert_row(cat, it["dst"], live or {"IsDir": it["op"] == "mkdir", "Size": it["size"]})
+                try:
+                    _index_one(cat, txt, it)
+                except sqlite3.Error as e:          # the change happened; the index catches up at the next refresh
+                    it["error"] = f"index not updated ({e}); the next refresh will pick it up"
+                    index_behind.append(it["dst"])
             with log:
                 log.execute("INSERT INTO ops VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             (new_id("o"), batch, seq, kind_prefix + it["op"], it["src"], it["dst"], it["is_dir"], it["size"],
@@ -470,6 +479,8 @@ def apply(items, caller="cli", batch=None, kind_prefix=""):
         counts[it.get("state", "not_run")] = counts.get(it.get("state", "not_run"), 0) + 1
     out = dict(batch=batch, counts=counts,
                failed=[{"op": i["op"], "from": i["src"], "to": i["dst"], "error": i.get("error")} for i in items if i.get("state") not in ("done",)][:50])
+    if index_behind:
+        out["index_behind"] = index_behind[:20]
     if stopped:
         out["stopped"] = stopped
         out["resume"] = f"autograph files resume {batch}"
@@ -519,8 +530,11 @@ def put(path, data, caller="cli", on_conflict="refuse"):
             item["state"] = "done"
             time.sleep(3)
         if item["state"] == "done":
-            with cat:
-                insert_row(cat, dst, item.get("live") or {"Size": len(data)})
+            try:
+                with cat:
+                    insert_row(cat, dst, item.get("live") or {"Size": len(data)})
+            except sqlite3.Error as e:
+                item["error"] = f"index not updated ({e}); the next refresh will pick it up"
         with log:
             log.execute("INSERT INTO ops VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (new_id("o"), batch, 0, "put", None, dst, 0, len(data), caller, now(), item["state"], item.get("error"), None))
