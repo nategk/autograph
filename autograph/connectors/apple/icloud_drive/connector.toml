@@ -15,3 +15,4 @@ requires = "The iCloud Drive catalog database (AUTOGRAPH_ICLOUD_DB, paths relati
 index = "index"
 catalog = "catalog"
 extract = "extract"
+images = "images"

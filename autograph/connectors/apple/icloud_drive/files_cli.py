@@ -2,7 +2,8 @@
 
 Look (from the index, fast, no iCloud calls):
   autograph files find [--in FOLDER] [--ext pdf,jpg] [--name 'IMG_*'] [--larger 10M] [--older 90] [--newer 7]
-                       [--group parent|ext|year|dupes] [--limit N] [--json]
+                       [--group folder|parent|ext|year|kind|tag|dupes|exact-dupes|visual-dupes] [--tag screenshot] [--limit N] [--json]
+  autograph files images "red bike" [--in FOLDER]      pictures, video and designs by what they show
 Look (live iCloud):
   autograph files ls FOLDER          autograph files stat PATH...
 Change (each run is one batch with an id; nothing is overwritten; nothing is deleted):
@@ -59,23 +60,36 @@ def main(argv=None):
         ap.add_argument("--in", dest="folder"); ap.add_argument("--ext"); ap.add_argument("--name")
         ap.add_argument("--larger", type=size_arg); ap.add_argument("--smaller", type=size_arg)
         ap.add_argument("--older", type=int, help="days"); ap.add_argument("--newer", type=int, help="days")
-        ap.add_argument("--dirs", action="store_true"); ap.add_argument("--group", choices=["parent", "ext", "year", "dupes"])
+        ap.add_argument("--dirs", action="store_true"); ap.add_argument("--group", choices=["folder", "parent", "ext", "year", "kind", "tag", "dupes", "exact-dupes", "visual-dupes"])
+        ap.add_argument("--tag", help="what files show: screenshot, document, people, place, ...")
         ap.add_argument("--limit", type=int, default=200); ap.add_argument("--offset", type=int, default=0)
         a = ap.parse_args(rest)
-        r = ops.find(a.folder, a.ext, a.name, a.larger, a.smaller, a.older, a.newer, a.dirs, a.limit, a.offset, a.group)
+        r = ops.find(a.folder, a.ext, a.name, a.larger, a.smaller, a.older, a.newer, a.dirs, a.limit, a.offset, a.group, a.tag)
         if a.json:
             show(r, True); return 0
         print(f"{r['matches']} matches, {human(r['bytes'])} (from the index)")
         for row in r["rows"]:
             if a.group == "dupes":
                 print(f"{row['n']}x {human(row['size'])}  {row['name']}\n    " + row["paths"].replace(" | ", "\n    "))
+            elif a.group in ("visual-dupes", "exact-dupes"):
+                print(f"{row['n']}x {human(row['bytes'])}\n    " + row["paths"].replace(" | ", "\n    "))
             elif a.group:
-                k = row.get("parent") or row.get("ext") or row.get("year")
+                k = row.get("folder") or row.get("parent") or row.get("kind") or row.get("tag") or row.get("ext") or row.get("year")
                 print(f"{row['n']:>7}  {human(row['bytes']):>9}  {k}")
             else:
                 print(f"{human(row['size']):>9}  {(row['mod_time'] or '')[:10]}  {row['path']}{'/' if row['is_dir'] else ''}")
         if r.get("more"):
             print(f"... more: --offset {a.offset + a.limit}")
+        return 0
+    if cmd == "images":
+        ap.add_argument("query"); ap.add_argument("--in", dest="folder"); ap.add_argument("--limit", type=int, default=20)
+        a = ap.parse_args(rest)
+        rows = ops.find_images(a.query, a.folder, a.limit)
+        if a.json:
+            show(rows, True)
+        else:
+            for r in rows:
+                print(f"{r['score']:.3f}  {r['tag'] or '':<12} {r['path']}" + (f"  (+{len(r['copies'])} copies)" if r.get("copies") else ""))
         return 0
     if cmd == "ls":
         ap.add_argument("folder", nargs="?", default="Documents"); a = ap.parse_args(rest)

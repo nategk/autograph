@@ -2,7 +2,7 @@
 
   autograph transfer copy SRC DST [--move] [--ignore-existing] [--include GLOB]... [--dry-run]
       copy the files in SRC into DST (never deletes at DST; --move removes each source file once it has arrived)
-  autograph transfer serve SRC [--socket PATH] -- COMMAND ARGS...
+  autograph transfer serve SRC [--socket PATH] [--dir-cache 10m] -- COMMAND ARGS...
       run COMMAND with "{}" replaced by SRC as a readable source (a local path, or http+unix://SOCKET for rclone)
   autograph transfer ls LOCATION
       list one folder as it is right now, as JSON (exit 3: no such folder, 4: the remote refused the login)
@@ -46,8 +46,9 @@ def main(argv):
             ap = argparse.ArgumentParser(prog="autograph transfer serve")
             ap.add_argument("src")
             ap.add_argument("--socket", default=os.path.join(settings.SHARE, "transfer", "serve.sock"))
+            ap.add_argument("--dir-cache", default="1s", help="how long a folder listing may be reused, e.g. 10m")
             a = ap.parse_args(head)
-            return serve_mod.run(a.src, tail, a.socket)
+            return serve_mod.run(a.src, tail, a.socket, a.dir_cache)
         if cmd == "ls":
             from . import listing
             if len(rest) != 1:

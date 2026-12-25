@@ -18,7 +18,7 @@ ITEMS = {"type": "array", "maxItems": 200, "items": {"type": "object", "properti
     "on_conflict": {"type": "string", "enum": ["refuse", "rename"]}}, "required": ["from", "to"]}}
 PATHS = {"type": "array", "maxItems": 200, "items": {"type": "string"}}
 
-READ_ONLY = {"files_find", "files_list", "files_stat", "files_history"}
+READ_ONLY = {"files_find", "files_list", "files_stat", "files_history", "files_images"}
 TOOLS = [
     tool("files_find", "Find files in the index",
          "Find files in the local iCloud Drive index (fast, no live calls): by folder, extension, name pattern, size, age; "
@@ -28,9 +28,16 @@ TOOLS = [
           "name": {"type": "string", "description": "Name pattern with * and ?"},
           "larger_mb": {"type": "number"}, "smaller_mb": {"type": "number"},
           "older_days": {"type": "integer"}, "newer_days": {"type": "integer"},
-          "group": {"type": "string", "enum": ["parent", "ext", "year", "dupes"]},
+          "group": {"type": "string", "enum": ["folder", "parent", "ext", "year", "kind", "tag", "dupes", "exact-dupes", "visual-dupes"],
+                    "description": "folder: size of everything beneath each folder; kind, tag: what files are and show; dupes: same name and size; "
+                                   "exact-dupes: same contents under any name; visual-dupes: the same picture, also resized or re-saved"},
+          "tag": {"type": "string", "description": "What the file shows: screenshot, ui-design, document, diagram, illustration, art, people, place, building, food, object, vehicle, animal, meme"},
           "include_folders": {"type": "boolean"},
           "limit": {"type": "integer", "minimum": 1, "maximum": 200}, "offset": {"type": "integer", "minimum": 0}}),
+    tool("files_images", "Find pictures, video and designs by content",
+         "Find photos, screenshots, video, slides and design files (Figma, Sketch, Photoshop...) by what they show, from a short "
+         "description such as 'whiteboard sketch' or 'red bike' (local model on this machine, may be wrong)." + WHERE,
+         {"query": {"type": "string"}, "folder": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}}, ("query",)),
     tool("files_list", "List a folder (live)", "List one iCloud Drive folder as it is right now." + WHERE,
          {"folder": {"type": "string"}}, ("folder",)),
     tool("files_stat", "Check paths (live)", "Whether paths exist, with size and date." + WHERE, {"paths": PATHS}, ("paths",)),
@@ -83,7 +90,7 @@ def _items(a, op):
 def find(a):
     mb = lambda k: int(a[k] * 1e6) if a.get(k) is not None else None
     return ops.find(a.get("folder"), a.get("ext"), a.get("name"), mb("larger_mb"), mb("smaller_mb"), a.get("older_days"),
-                    a.get("newer_days"), bool(a.get("include_folders")), a.get("limit", 50), a.get("offset", 0), a.get("group"))
+                    a.get("newer_days"), bool(a.get("include_folders")), a.get("limit", 50), a.get("offset", 0), a.get("group"), a.get("tag"))
 
 
 def write(a):
@@ -107,6 +114,7 @@ def write(a):
 
 HANDLERS = {
     "files_find": find,
+    "files_images": lambda a: ops.find_images(a["query"], a.get("folder"), a.get("limit", 20)),
     "files_list": lambda a: ops.ls(a["folder"]),
     "files_stat": lambda a: ops.stat(a["paths"]),
     "files_move": lambda a: _plan_or_preview(_items(a, "mv")),

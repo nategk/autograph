@@ -1,6 +1,6 @@
 """iCloud Drive file operations (ops.py / autograph files) against a temp folder standing in for the mount, with the
 live checks going through `autograph transfer ls` on the temp folder (a local location). No live iCloud, no credentials."""
-import json, os, shutil, sqlite3, tempfile
+import contextlib, json, os, shutil, sqlite3, tempfile
 from pathlib import Path
 from unittest.mock import patch
 import pytest
@@ -203,3 +203,16 @@ def test_big_batch_logs_every_item(drive):
     assert r['counts'] == {'done': 600}
     assert len(ops.history(batch=r['batch'])) == 600
     assert ops.find(folder='Desktop', name='n*')['matches'] == 600
+
+
+def test_a_broken_package_is_never_copied(drive):
+    import io, zipfile
+    m, cat, state = drive
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, 'w') as z: z.writestr('Index/Document.iwa', 'x' * 100)
+    (m / 'Downloads/deck.key').write_bytes(b.getvalue() + bytes(5000))
+    with contextlib.closing(sqlite3.connect(cat)) as c, c: ops.insert_row(c, 'Downloads/deck.key', ops.mount_entry('Downloads/deck.key'))
+    try: r = ops.run_plan([{'op': 'cp', 'from': 'Downloads/deck.key', 'to': 'Desktop/'}])
+    except RuntimeError as e: r = str(e)
+    assert 'package' in str(r)
+    assert not list((m / 'Desktop').glob('*deck*')) and (m / 'Downloads/deck.key').exists()
