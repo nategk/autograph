@@ -9,7 +9,7 @@ brings_in = "Document text index, folder finding aids, and file organising (move
 writes = ["files/"]   # what it owns in the data folder
 main = "index"          # module run by `autograph run apple-icloud-drive`
 tools = "tools"          # module with TOOLS and HANDLERS, served by the hub (autograph/core/mcp.py)
-requires = "The iCloud Drive catalog database (AUTOGRAPH_ICLOUD_DB, paths relative to the drive root), built by a crawler that is not part of this repo yet; the documents as a local folder, or served by `autograph transfer serve` (see index.py); for organising, the drive as a local folder (AUTOGRAPH_ICLOUD_MOUNT) and optionally a location for live checks (AUTOGRAPH_ICLOUD_LIVE)."
+requires = "The iCloud Drive catalog database (AUTOGRAPH_ICLOUD_DB, paths relative to the drive root), built by the `crawl` script from a plain folder, or by your own crawler; the documents as a local folder, or served by `autograph transfer serve` (see index.py); for organising, the drive as a local folder (AUTOGRAPH_ICLOUD_MOUNT) and optionally a location for live checks (AUTOGRAPH_ICLOUD_LIVE)."
 
 [scripts]   # autograph run apple-icloud-drive <script> [args]
 index = "index"
