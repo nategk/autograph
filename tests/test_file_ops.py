@@ -189,3 +189,17 @@ def test_busy_index_does_not_lose_the_change(drive):
     assert r['counts'] == {'done': 1} and r['index_behind'] == ['Desktop/IMG_1.jpg']
     assert (m / 'Desktop/IMG_1.jpg').exists()
     assert ops.history(1)[0]['done'] == 1       # logged, so it can be undone
+
+
+def test_ids_stay_unique_at_volume():
+    assert len({ops.new_id('o') for _ in range(20000)}) == 20000
+
+
+def test_big_batch_logs_every_item(drive):
+    m, cat, state = drive
+    for i in range(600):
+        (m / f'Downloads/n{i}.txt').write_bytes(b'x')
+    r = ops.run_plan([{'op': 'mv', 'from': f'Downloads/n{i}.txt', 'to': 'Desktop/'} for i in range(600)])
+    assert r['counts'] == {'done': 600}
+    assert len(ops.history(batch=r['batch'])) == 600
+    assert ops.find(folder='Desktop', name='n*')['matches'] == 600

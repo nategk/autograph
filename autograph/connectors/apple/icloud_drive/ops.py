@@ -65,7 +65,8 @@ def now():
 
 
 def new_id(prefix):
-    return f"{prefix}{dt.datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
+    """Readable and unique: batches get a short random tail, items (made by the hundred per second) a long one."""
+    return f"{prefix}{dt.datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2 if prefix in ('b', 'p') else 8)}"
 
 
 # ---------- connections ----------
@@ -255,8 +256,17 @@ def _two_level(path):
     return len(path.split("/")) <= 2
 
 
+def mount_entry(path):
+    """An lsjson-style entry for one item, from the mount (used when the index had no row for it)."""
+    st = os.lstat(on_mount(path))
+    d = os.path.isdir(on_mount(path))
+    return {"IsDir": d, "Size": 0 if d else st.st_size,
+            "ModTime": dt.datetime.fromtimestamp(st.st_mtime, dt.timezone.utc).isoformat().replace("+00:00", "Z")}
+
+
 def index_move(cat, txt, src, dst, is_dir, live=None):
     """Rewrite catalog (and text index) paths from src to dst, for the item and everything under it."""
+    live = live or (mount_entry(dst) if os.path.lexists(on_mount(dst)) else None)
     root, top, parent = split(dst)
     name = dst.rsplit("/", 1)[-1]
     with cat:
@@ -316,6 +326,7 @@ def index_restore(cat, rows):
 
 
 def index_copy(cat, txt, src, dst, is_dir, live=None):
+    live = live or (mount_entry(dst) if os.path.lexists(on_mount(dst)) else None)
     rows = snapshot_rows(cat, src) if is_dir else [r for r in snapshot_rows(cat, src) if r[0] == src]
     ts = now()
     out = []
