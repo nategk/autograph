@@ -11,7 +11,7 @@ pictures. For each file in the catalog (AUTOGRAPH_ICLOUD_DB), <share>/files/imag
 Copies share one entry: a file with a known name, size and date, or known contents, is not analysed twice.
 Files are read as in index.py, from a folder or http+unix://SOCKET, each downloaded to a private temporary file and removed:
   autograph transfer serve @icloud-drive --dir-cache 10m -- autograph run apple-icloud-drive images --source {}
-On a Mac, or wherever iCloud Drive is a folder, --source is that folder and nothing else changes. The index, labels and
+On a Mac, or wherever iCloud Drive is a folder, --source is that folder and crawl.py makes the catalog; nothing else changes. The index, labels and
 model are plain files under <share> with paths relative to iCloud Drive: copy them to another machine and it carries on.
 The model folder (AUTOGRAPH_IMAGE_MODEL, default <share>/models/siglip) holds onnx/vision_model_quantized.onnx,
 onnx/text_model_quantized.onnx and tokenizer.json (google/siglip-base-patch16-224, quantised). Needs the [images] extra.
@@ -243,6 +243,13 @@ def download(row, src, dest):
     digest = hashlib.sha256()
     if src.socket is None:
         p = src.root / path
+        if p.is_dir() and not p.is_symlink():         # a document package, which a Mac keeps as a folder
+            import zipfile
+            with zipfile.ZipFile(dest, "w") as z:
+                for f in sorted(p.rglob("*")):
+                    if f.is_file():
+                        z.write(f, f.relative_to(p))
+            return hashlib.file_digest(open(dest, "rb"), "sha256").digest()
         if not p.is_file() or p.is_symlink():
             raise Skip("missing")
         if p.stat().st_size != size:
@@ -306,6 +313,7 @@ def ocr(im, tmp):
         return ""
     if max(w, h) < 1100:
         im = im.resize((w * 2, h * 2))
+    im.thumbnail(formats.box(im.size, 1900))
     f = f"{tmp}.ocr.png"
     try:
         im.convert("L").save(f, compress_level=1)
@@ -350,7 +358,7 @@ def analyse(f, name, model, scan_budget=2 * 3600):
         res.update(tag=top[0][0], tag_score=top[0][1], tags=json.dumps(top), views=[pack(v) for v in vecs])
         if len(o.views) == 1 or o.kind in ("photoshop", "pdf", "illustrator"):
             res["dhash"] = dhash(o.views[0])
-        if not o.scan and o.kind not in ("office", "3d-model", "audio", "font", "archive"):
+        if o.read and not o.scan and o.kind not in ("office", "3d-model", "audio", "font", "archive"):
             for i, (v, im) in enumerate(zip(vecs, o.views)):
                 first = model.tags(v)
                 if any(t in READS and p >= .15 for t, p in first[:2 if p_low(first) else 1]):

@@ -66,6 +66,7 @@ class Look:
     views: list = field(default_factory=list)      # PIL RGB pictures, the most telling one first
     text: object = ()                              # an iterable of strings
     cap: int = TEXT
+    read: bool = True                              # False: its words were already in the file, no OCR
     scan: object = None                            # callable -> page pictures to OCR in full (scanned PDFs)
     width: int = None
     height: int = None
@@ -106,19 +107,26 @@ def pil():
     return Image
 
 
+def box(size, side):
+    """Longest side allowed: long page captures keep enough width to stay readable."""
+    r = max(size) / max(1, min(size))
+    return (min(12_000, int(side * max(1, r / 2))),) * 2
+
+
 def flat(im, side=SIDE):
-    """RGB on white, at most `side` pixels long."""
+    """RGB on white, at most `side` pixels long (more for long page captures)."""
     Image = pil()
+    fit = box(im.size, side)
     if im.mode in ("I", "I;16", "I;16B", "F"):
         lo, hi = im.getextrema()
         im = im.convert("F").point(lambda v: (v - lo) * 255.0 / ((hi - lo) or 1)).convert("L")
     if "A" in im.mode or "transparency" in im.info:
         rgba = im.convert("RGBA")
-        rgba.thumbnail((side, side))
+        rgba.thumbnail(fit)
         out = Image.new("RGB", rgba.size, "white")
         out.paste(rgba, mask=rgba.getchannel("A"))
         return out
-    im.thumbnail((side, side))
+    im.thumbnail(fit)
     return im.convert("RGB")
 
 
@@ -392,9 +400,9 @@ def pdf(path, name=""):
     got = run(["pdftotext", "-enc", "UTF-8", "-l", "200", path, "-"], 300).stdout.decode("utf-8", "replace")
     if re.search(r"[^\W\d_]{3}", got):
         # the document text index already covers .pdf files; keep the words of the ones it does not list
-        o.text = () if name.lower().endswith(".pdf") else (got,)
+        o.text, o.read = () if name.lower().endswith(".pdf") else (got,), False
     elif min(w, h) >= 250:                        # a page-sized scan, not an icon
-        o.scan = lambda: (im for n in range(1, pages + 1) if (im := quiet(pdf_page, path, n, 2200)))
+        o.scan = lambda: (im for n in range(1, pages + 1) if (im := quiet(pdf_page, path, n, 1900)))
     if not o.views and not got.strip():
         raise Unreadable("undecodable pdf")
     return o
@@ -579,7 +587,7 @@ def json_strings(b, keys):
 
 def sketch(z):
     names = z.names()
-    o = Look("sketch")
+    o = Look("sketch", read=False)
     pre = [n for n in names if n.startswith("previews/")]
     pics = sorted((n for n in names if n.startswith("images/")), key=lambda n: -z.size(n))[:24]
     o.views = big_first((z.read(n) for n in pre), 2) + big_first((z.read(n) for n in pics), 12)
@@ -600,7 +608,7 @@ def sketch_sqlite(path):
             b = mapped(out)
         finally:
             Path(out).unlink(missing_ok=True)
-    return Look("sketch", big_first(bplist(b, pictures=True), 16), tidy(labels(bplist(b))))
+    return Look("sketch", big_first(bplist(b, pictures=True), 16), read=False, text=tidy(labels(bplist(b))))
 
 
 def labels(strings):
@@ -652,7 +660,7 @@ def plist_strings(b):
 
 def figma(path, z=None):
     """Figma and FigJam: the thumbnail, the pictures placed in the file, and the strings of its compact binary document."""
-    o = Look("figma")
+    o = Look("figma", read=False)
     b = z.read("canvas.fig", 1 << 30) if z else Path(path).read_bytes()
     parts, at = [], 12
     while at + 4 < len(b):
@@ -777,7 +785,7 @@ def iwa_text(b):
 
 
 def iwork(path, z):
-    o = Look("iwork")
+    o = Look("iwork", read=False)
     names = z.names()
     slides = sorted(n for n in names if re.search(r"(?:^|/)(?:st|mt)-[^/]*\.(?:jpe?g|png)$", n))
     lead = [n for n in names if re.search(r"(?i)(?:^|/)preview\.jpg$|QuickLook/Thumbnail\.jpg$", n)]
