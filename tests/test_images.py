@@ -37,6 +37,11 @@ def test_hash_and_modes(tmp_path):
         assert (o.views[0].mode, o.width, o.height, o.gps) == ('RGB', 640, 480, 0)
 
 
+def test_long_captures_stay_readable(tmp_path):
+    v = look(tmp_path, 'page.png', data(picture((900, 9000)), 'PNG')).views[0]; assert v.size == (900, 9000)
+    assert max(look(tmp_path, 'photo.png', data(picture((5000, 4000)), 'PNG')).views[0].size) == F.SIDE
+
+
 def zipped(files):
     b = io.BytesIO()
     with zipfile.ZipFile(b, 'w', zipfile.ZIP_DEFLATED) as z:
@@ -165,3 +170,21 @@ def test_gps_and_better_readers(drive, monkeypatch):
     monkeypatch.setattr(F.shutil, 'which', lambda p: None)
     with pytest.raises(F.NoHelper): F.run(['ffmpeg'])
     c.close()
+
+
+def test_a_folder_is_enough(tmp_path, monkeypatch):
+    """A Mac: iCloud Drive is a folder and document packages are folders. Same catalog, same index, no other setup."""
+    from autograph.connectors.apple.icloud_drive import crawl as C
+    d = tmp_path / 'drive'; (d / 'Documents/Decks/plan.key/Data').mkdir(parents=True); (d / 'Desktop').mkdir()
+    (d / 'Documents/Decks/plan.key/preview.jpg').write_bytes(data(picture(), 'JPEG')); (d / 'Desktop/shot.png').write_bytes(data(picture(), 'PNG'))
+    for n in 'ab': (d / f'Desktop/{n}.txt').write_text(n)
+    db = tmp_path / 'icloud.db'
+    assert C.crawl(d, db)['added'] == 5 and C.crawl(d, db) == dict(entries=5, added=0, changed=0, gone=0)
+    for k, v in (('STATE', tmp_path), ('DB', tmp_path / 'images.db'), ('RESERVE', 0)): monkeypatch.setattr(I, k, v)
+    monkeypatch.setattr(I, 'ocr', lambda im, f: '')
+    c = I.connect(tmp_path / 'images.db'); I.sync(c, db, 1); assert I.work(c, I.Source(str(d)), Stub()) == 'caught_up'
+    assert dict(c.execute('SELECT s.path, i.kind FROM seen s JOIN items i ON i.id=s.item')) == {'Documents/Decks/plan.key': 'iwork', 'Desktop/shot.png': 'image'}
+    c.close()
+    (d / 'Desktop/shot.png').unlink(); assert C.crawl(d, db)['gone'] == 1
+    import shutil; shutil.rmtree(d / 'Documents/Decks')
+    with pytest.raises(RuntimeError): C.crawl(d, db)
