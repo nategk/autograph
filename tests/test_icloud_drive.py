@@ -34,8 +34,8 @@ def test_index_and_tools():
         data=('Example property\npassword: FakeTesting1234\n'+('sample paragraph\n'*4800)+'unique palm terrace').encode()
         for top in ['Guide','Second',worker.MIRROR,'Other']:
             n='notes.txt' if top!='Other' else 'photo.jpg'
-            names.execute("INSERT INTO files VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                 (top+'/'+n,n,top,top,0,len(data),n.split('.')[-1],'text/plain','2026-01-01T00:00:00Z','a','a'))
+            names.execute("INSERT INTO files VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                 ('Documents/'+top+'/'+n,n,'Documents/'+top,top,0,len(data),n.split('.')[-1],'text/plain','2026-01-01T00:00:00Z','a','a','Documents'))
         names.commit()
         def write(c,row,s):
             worker.save(c,row,io.BytesIO(s),hashlib.sha256(s).hexdigest(),tmp)
@@ -74,14 +74,15 @@ def test_index_and_tools():
         names.execute("UPDATE files SET mod_time='2026-01-02T00:00:00Z' WHERE top_level='Guide'")
         names.commit()
         assert len(ft.search({'query':'palm'})['results'])==1
-        assert ft.read({'path':'Guide/notes.txt'})['status']=='catalog_only'
+        assert ft.read({'path':'Guide/notes.txt'})['status']=='catalog_only'   # Documents-relative paths still work
+        assert ft.read({'path':'Documents/Guide/notes.txt'})['status']=='catalog_only'
         worker.sync(c,cat,1)
         write(c,rows[0],b'Replacement search result')
         names.execute("DELETE FROM files WHERE top_level='Second'");names.commit()
         try: worker.sync(c,cat,1)
         except RuntimeError as err: assert str(err)=='incomplete catalog'
         else: raise AssertionError('mass deletion should stop the sync')
-        names.execute("INSERT INTO files SELECT 'Added/new.txt', 'new.txt','Added','Added',is_dir,size,extension,mime_type,mod_time,first_seen,last_seen FROM files WHERE top_level='Guide'")
+        names.execute("INSERT INTO files SELECT 'Documents/Added/new.txt', 'new.txt','Documents/Added','Added',is_dir,size,extension,mime_type,mod_time,first_seen,last_seen,root FROM files WHERE top_level='Guide'")
         names.commit()
         worker.sync(c,cat,1)
         assert ft.status({})['distinct_texts']==1

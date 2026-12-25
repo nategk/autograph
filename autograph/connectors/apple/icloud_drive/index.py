@@ -6,8 +6,8 @@ about how it reaches them:
   a folder              iCloud Drive's own folder on a Mac, a mounted drive, or any local copy
   http+unix://SOCKET    files served over a private socket, as `autograph transfer serve` provides for rclone
 Typical commands (the setup's jobs.toml or service unit picks one; the method lives in _meta/locations.toml):
-  autograph run apple-icloud-drive index --source "$HOME/Library/Mobile Documents/com~apple~CloudDocs"
-  autograph transfer serve @icloud-documents -- autograph run apple-icloud-drive index --source {}
+  autograph run apple-icloud-drive index --source "$HOME/Library/Mobile Documents/com~apple~CloudDocs"   (catalog paths are relative to this iCloud Drive root)
+  autograph transfer serve @icloud-drive -- autograph run apple-icloud-drive index --source {}
 Resource limits belong to the service that runs it (see deploy/linux/autograph-icloud-index.service);
 AUTOGRAPH_ICLOUD_INDEX_MEMORY (MiB) optionally caps this process's address space."""
 from autograph.core import settings
@@ -37,8 +37,7 @@ from autograph.core import vault as vault_filter
 HOME=Path.home()
 STATE=Path(settings.SHARE)/'files'
 CAT=Path(os.environ.get('AUTOGRAPH_ICLOUD_DB') or Path(settings.SHARE)/'icloud-index'/'icloud.db')
-import re as _re
-MIRROR=_re.sub(r'[^A-Za-z0-9 _.-]','',settings.ICLOUD_FOLDER)   # the Autograph mirror folder in iCloud Drive is never indexed
+from .paths import MIRROR,MIRROR_PATH,NOT_MIRROR   # the Autograph mirror folder in iCloud Drive is never indexed
 DB=STATE/'index.db'
 REV=1
 SCHEMA="""
@@ -79,8 +78,8 @@ def sync(c,cat=CAT,minimum=10000):
     with contextlib.closing(sqlite3.connect(cat.as_uri()+'?mode=ro',uri=True,timeout=20)) as src:
         src.execute('PRAGMA cache_size=-8192')
         marks=','.join('?' for _ in FORMATS)
-        rows=src.execute(f"""SELECT path,size,mod_time,extension FROM files
-            WHERE is_dir=0 AND top_level!='{MIRROR}' AND extension IN ({marks})""",FORMATS).fetchall()
+        rows=src.execute(f"""SELECT path,size,mod_time,extension FROM files f
+            WHERE is_dir=0 AND {NOT_MIRROR} AND extension IN ({marks})""",FORMATS).fetchall()
     if len(rows)<minimum or len(rows)<c.execute('SELECT count(*)*.75 FROM docs').fetchone()[0]:
         raise RuntimeError('incomplete catalog')
     with c:
@@ -92,7 +91,7 @@ def sync(c,cat=CAT,minimum=10000):
             low=path.lower()
             prio=(5 if '/node_modules/' in low else
                   4 if ext=='pdf' and size<100000 and ('icon' in low or 'glyph' in low) else
-                  3 if size>=10000000 else 2 if low.startswith(('work:design/','src/','creations/')) else
+                  3 if size>=10000000 else 2 if low.startswith(('documents/work:design/','documents/src/','documents/creations/')) else
                   1 if size>1000000 else 0)
             c.execute("""INSERT INTO docs(path,size,modified,ext,priority,rev,status) VALUES(?,?,?,?,?,?,?)
                 ON CONFLICT(path) DO UPDATE SET size=excluded.size,modified=excluded.modified,
@@ -129,7 +128,7 @@ def _same_mtime(row,stamp):
 
 def fetch(row,src,tmp=STATE):
     path=row['path']
-    if any(x in ('','.','..') for x in path.split('/')) or path.startswith(MIRROR+'/'):
+    if any(x in ('','.','..') for x in path.split('/')) or path.startswith(MIRROR_PATH+'/'):
         raise Skip('invalid-path')
     size=row['size']
     if size>512*M: raise Skip('size-limit')

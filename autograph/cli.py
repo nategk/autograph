@@ -5,6 +5,7 @@
   autograph jobs tick|list|run|check|sources   the scheduler (cron or launchd calls `autograph jobs tick` once a minute)
   autograph vault scrub|status|triage|...  the vault filter
   autograph index                          rebuild every folder's _index.md
+  autograph files find|ls|mv|cp|rename|mkdir|put|trash|apply|undo|history|doctor   organise iCloud Drive (index first)
   autograph sync git|mirror|keychain       git sync, two-way Markdown mirror (e.g. iCloud Drive), Apple Keychain bridge
   autograph transfer copy|serve|locations  move files between named locations (_meta/locations.toml)
   autograph gateway serve|enroll|status    the internet-facing passkey OAuth gateway (needs the [server] extra)
@@ -111,7 +112,8 @@ def main(argv=None):
     if argv[0] in ("-V", "--version"):
         from autograph import __version__; print(__version__); return 0
     c, rest = argv[0], argv[1:]
-    simple = {"jobs": "autograph.scheduler.runner", "vault": "autograph.core.vault", "index": "autograph.core.indexes"}
+    simple = {"jobs": "autograph.scheduler.runner", "vault": "autograph.core.vault", "index": "autograph.core.indexes",
+              "files": "autograph.connectors.apple.icloud_drive.files_cli"}
     if c in simple:
         return _module(simple[c], rest, prog=f"autograph {c}")
     if c == "transfer":
