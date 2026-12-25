@@ -135,7 +135,8 @@ def test_labels_places_and_learning(tmp_path, monkeypatch):
     (tmp_path / 'labels').mkdir()
     np.savez(tmp_path / 'labels/towns.npz', at=np.array([[52.52, 13.4], [40.71, -74.0]], 'f4'), label=np.array(['Berlin, Germany', 'New York City, United States']))
     monkeypatch.setattr(L, 'towns', lambda: None)
-    L.refresh(Words()); lab = L.Labels()
+    assert L.refresh(Words(), budget=-1) is False and L.registry()['catalogues'].get('flags') is None      # out of time: carries on later
+    assert L.refresh(Words()) is True; lab = L.Labels()
     assert [n for n, p in lab.match([axis(1)])] == ['flag of Peru'] and lab.place(52.5, 13.3) == 'Berlin, Germany' and lab.place(0, 0) is None and lab.place(-40, -100) is None
     c = I.connect(tmp_path / 'images.db')
     with c:
