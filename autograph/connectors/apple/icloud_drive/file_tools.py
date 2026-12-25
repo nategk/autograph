@@ -36,7 +36,8 @@ TOOLS = [
     tool("files_stat", "Check paths (live)", "Whether paths exist, with size and date." + WHERE, {"paths": PATHS}, ("paths",)),
     tool("files_move", "Move or rename files",
          f"Move or rename files and folders. Never overwrites. Up to {ops.CHAT_LIMIT} items run now; more return a "
-         "preview to show the user, then files_apply. Returns a batch id for files_undo." + WHERE,
+         "preview to show the user, then files_apply. More than 3 items run in the background (check files_history with "
+         "the batch id). Returns a batch id for files_undo." + WHERE,
          {"items": ITEMS}, ("items",), read_only=False),
     tool("files_rename", "Rename one item", "Rename a file or folder in place." + WHERE,
          {"path": {"type": "string"}, "new_name": {"type": "string"}}, ("path", "new_name"), read_only=False),
@@ -62,11 +63,16 @@ TOOLS = [
 ]
 
 
+BACKGROUND_OVER = 3   # iCloud takes a few seconds per item: more than this runs on the Pi while the chat goes on
+
+
 def _plan_or_preview(plan):
     if len(plan) > ops.CHAT_LIMIT:
         out = ops.preview(plan, CALLER)
         out["next"] = "Show the user this preview. Run it with files_apply only after they agree."
         return out
+    if len(plan) > BACKGROUND_OVER:
+        return ops.run_plan_background(plan, CALLER)
     return ops.run_plan(plan, CALLER)
 
 
@@ -109,7 +115,7 @@ HANDLERS = {
     "files_mkdir": lambda a: _plan_or_preview([{"op": "mkdir", "to": p} for p in a["paths"]]),
     "files_write": write,
     "files_trash": lambda a: _plan_or_preview([{"op": "trash", "from": p} for p in a["paths"]]),
-    "files_apply": lambda a: ops.apply_preview(a["preview"], CALLER),
+    "files_apply": lambda a: ops.apply_preview(a["preview"], CALLER, background=True),
     "files_undo": lambda a: ops.undo(a["batch"], CALLER),
     "files_history": lambda a: ops.history(a.get("limit", 20), a.get("batch")),
 }

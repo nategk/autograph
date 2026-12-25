@@ -153,8 +153,17 @@ def test_chat_tools_preview_over_limit(drive, monkeypatch):
     plan = [{'from': f'Downloads/s{i}.png', 'to': 'Documents/Inbox/'} for i in range(25)]
     out = t.HANDLERS['files_move']({'items': plan})
     assert out['preview'] and out['count'] == 25 and not (m / 'Documents/Inbox/s0.png').exists()
-    done = t.HANDLERS['files_apply']({'preview': out['preview']})
-    assert done['counts'] == {'done': 25} and (m / 'Documents/Inbox/s24.png').exists()
+    started = t.HANDLERS['files_apply']({'preview': out['preview']})
+    assert started['running'] and started['items'] == 25
+    import time
+    for _ in range(100):
+        states = {r['state'] for r in t.HANDLERS['files_history']({'batch': started['batch']})}
+        if 'pending' not in states and len(t.HANDLERS['files_history']({'batch': started['batch']})) == 25:
+            break
+        time.sleep(0.1)
+    assert states == {'done'} and (m / 'Documents/Inbox/s24.png').exists()
+    while any(th.name.startswith('files-') for th in __import__('threading').enumerate()):
+        time.sleep(0.05)                                   # let the batch release its lock
     small = t.HANDLERS['files_move']({'items': [{'from': 'Downloads/IMG_1.jpg', 'to': 'Desktop/'}]})
     assert small['counts'] == {'done': 1}
     assert t.HANDLERS['files_find']({'folder': 'Desktop'})['matches'] == 1

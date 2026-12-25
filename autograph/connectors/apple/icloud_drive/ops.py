@@ -417,17 +417,23 @@ def _index_one(cat, txt, it):
 
 
 def apply(items, caller="cli", batch=None, kind_prefix=""):
-    """Run already-expanded items. Returns a result dict with the batch id. Index and log are updated per item."""
+    """Run already-expanded items. Each item is logged (pending first, then its result) and indexed as soon as it
+    finishes, so an interrupted batch can still be undone or resumed. Returns a result dict with the batch id."""
     if not mount_ok():
         raise RuntimeError(f"iCloud Drive is not mounted at {MOUNT}")
     batch = batch or new_id("b")
     with batch_lock(), contextlib.closing(log_db()) as log, index_dbs() as (cat, txt):
         stopped = None
         index_behind = []
-        # trash first records what the index knew, so undo can restore it
-        for it in items:
-            if it["op"] == "trash":
+        for seq, it in enumerate(items):
+            if it["op"] == "trash":          # what the index knew, so undo can restore it
                 it["snapshot"] = snapshot_rows(cat, it["src"])
+            it["id"] = new_id("o")
+        with log:
+            log.executemany("INSERT INTO ops VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            [(it["id"], batch, seq, kind_prefix + it["op"], it["src"], it["dst"], it["is_dir"], it["size"],
+                              caller, now(), "pending", None, json.dumps(it["snapshot"]) if it.get("snapshot") else None)
+                             for seq, it in enumerate(items)])
 
         def one(it):
             try:
@@ -439,52 +445,70 @@ def apply(items, caller="cli", batch=None, kind_prefix=""):
                 it["state"], it["error"] = "failed", f"{type(e).__name__}: {str(e)[:200]}"
             return it
 
+        def record(it):                       # main thread only: sqlite connections stay on one thread
+            if it["state"] == "done":
+                try:
+                    _index_one(cat, txt, it)
+                except sqlite3.Error as e:    # the change happened; the index catches up at the next refresh
+                    it["error"] = f"index not updated ({e}); the next refresh will pick it up"
+                    index_behind.append(it["dst"])
+            with log:
+                log.execute("UPDATE ops SET state=?, error=?, at=? WHERE id=?", (it["state"], it.get("error"), now(), it["id"]))
+
         # folders and mkdirs run one at a time in order (later items may depend on them); files in parallel
         pending = list(items)
         with cf.ThreadPoolExecutor(max_workers=WORKERS) as pool:
-            while pending:
+            while pending and not stopped:
                 if pending[0]["is_dir"] or pending[0]["op"] == "mkdir":
                     chunk = [pending.pop(0)]
                 else:
                     chunk = []
                     while pending and not (pending[0]["is_dir"] or pending[0]["op"] == "mkdir") and len(chunk) < 64:
                         chunk.append(pending.pop(0))
-                try:
-                    list(pool.map(one, chunk))
-                except LoginError as e:
-                    stopped = str(e)
-                    for it in chunk + pending:
-                        it.setdefault("state", "not_run")
-                    break
+                futures = {pool.submit(one, it): it for it in chunk}
+                for f in cf.as_completed(futures):
+                    it = futures[f]
+                    try:
+                        f.result()
+                    except LoginError as e:
+                        stopped = str(e)
+                        it["state"] = "not_run"
+                    record(it)
+        for it in items:
+            if "state" not in it:
+                it["state"] = "not_run"
+                with log:
+                    log.execute("UPDATE ops SET state='not_run' WHERE id=?", (it["id"],))
         try:
             verify(items)
         except LoginError as e:
             stopped = stopped or str(e)
-        for seq, it in enumerate(items):
-            st = it.get("state", "not_run")
-            if st == "done":
-                try:
-                    _index_one(cat, txt, it)
-                except sqlite3.Error as e:          # the change happened; the index catches up at the next refresh
-                    it["error"] = f"index not updated ({e}); the next refresh will pick it up"
-                    index_behind.append(it["dst"])
-            with log:
-                log.execute("INSERT INTO ops VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                            (new_id("o"), batch, seq, kind_prefix + it["op"], it["src"], it["dst"], it["is_dir"], it["size"],
-                             caller, now(), st, it.get("error"), json.dumps(it["snapshot"]) if it.get("snapshot") else None))
+        with log:
+            for it in items:
+                if it["state"] == "unverified":
+                    log.execute("UPDATE ops SET state=?, error=? WHERE id=?", (it["state"], it.get("error"), it["id"]))
     if any(it.get("state") == "done" for it in items):
         run_hook()
     counts = {}
     for it in items:
-        counts[it.get("state", "not_run")] = counts.get(it.get("state", "not_run"), 0) + 1
+        counts[it["state"]] = counts.get(it["state"], 0) + 1
     out = dict(batch=batch, counts=counts,
-               failed=[{"op": i["op"], "from": i["src"], "to": i["dst"], "error": i.get("error")} for i in items if i.get("state") not in ("done",)][:50])
+               failed=[{"op": i["op"], "from": i["src"], "to": i["dst"], "error": i.get("error")} for i in items if i["state"] != "done"][:50])
     if index_behind:
         out["index_behind"] = index_behind[:20]
     if stopped:
         out["stopped"] = stopped
         out["resume"] = f"autograph files resume {batch}"
     return out
+
+
+def start_background(items, caller, kind_prefix=""):
+    """Run a batch on a thread (chat calls: iCloud takes a few seconds per item). Returns at once with the batch id;
+    progress shows in history(batch=...)."""
+    import threading
+    batch = new_id("b")
+    threading.Thread(target=apply, args=(items, caller, batch, kind_prefix), daemon=True, name="files-" + batch).start()
+    return batch
 
 
 def run_plan(plan, caller="cli", dry_run=False):
@@ -494,6 +518,15 @@ def run_plan(plan, caller="cli", dry_run=False):
     out = apply(items, caller)
     out["skipped"] = problems
     return out
+
+
+def run_plan_background(plan, caller):
+    items, problems = expand(plan)
+    if not items:
+        return dict(dry_run=False, **summary(items, problems))
+    batch = start_background(items, caller)
+    return dict(batch=batch, running=True, items=len(items), skipped=problems,
+                next=f"Running on the Pi (a few seconds per item). Check with files_history(batch='{batch}').")
 
 
 def put(path, data, caller="cli", on_conflict="refuse"):
@@ -545,7 +578,7 @@ def put(path, data, caller="cli", on_conflict="refuse"):
 def undo(batch, caller="cli"):
     """Reverse a batch: moves go back, trash comes back, copies/puts/new folders go to the trash (never deleted)."""
     with contextlib.closing(log_db()) as log:
-        rows = log.execute("SELECT * FROM ops WHERE batch=? AND state='done' ORDER BY seq DESC", (batch,)).fetchall()
+        rows = log.execute("SELECT * FROM ops WHERE batch=? AND state IN ('done','unverified') ORDER BY seq DESC", (batch,)).fetchall()
     if not rows:
         raise ValueError("Nothing to undo in batch " + batch)
     plan, restore = [], []
@@ -591,7 +624,7 @@ def undo(batch, caller="cli"):
             for rows_ in restore:
                 index_restore(cat, rows_)
     with contextlib.closing(log_db()) as log, log:
-        log.execute("UPDATE ops SET state='undone' WHERE batch=? AND state='done'", (batch,))
+        log.execute("UPDATE ops SET state='undone' WHERE batch=? AND state IN ('done','unverified')", (batch,))
     out["undid"] = batch
     out["problems"] = problems
     return out
@@ -600,7 +633,7 @@ def undo(batch, caller="cli"):
 def resume(batch, caller="cli"):
     """Retry the items of a batch that did not run (login stop) or failed."""
     with contextlib.closing(log_db()) as log:
-        rows = log.execute("SELECT * FROM ops WHERE batch=? AND state IN ('not_run','failed') ORDER BY seq", (batch,)).fetchall()
+        rows = log.execute("SELECT * FROM ops WHERE batch=? AND state IN ('not_run','failed','pending') ORDER BY seq", (batch,)).fetchall()
     plan = [dict(op=r["kind"], **{"from": r["src"], "to": r["dst"]}) for r in rows if r["kind"] in ("mv", "cp", "trash", "mkdir")]
     for p in plan:
         if p["op"] == "trash":
@@ -616,7 +649,8 @@ def history(limit=20, batch=None):
             rows = log.execute("SELECT * FROM ops WHERE batch=? ORDER BY seq", (batch,)).fetchall()
             return [dict(r) | {"snapshot": None} for r in rows]
         rows = log.execute("""SELECT batch, min(at) at, caller, count(*) items, group_concat(DISTINCT kind) kinds,
-            sum(state='done') done, sum(state='undone') undone, sum(state NOT IN ('done','undone')) other
+            sum(state='done') done, sum(state='undone') undone, sum(state='pending') pending,
+            sum(state NOT IN ('done','undone','pending')) other
             FROM ops GROUP BY batch ORDER BY max(rowid) DESC LIMIT ?""", (limit,)).fetchall()
         return [dict(r) for r in rows]
 
@@ -632,15 +666,15 @@ def preview(plan, caller):
     return dict(preview=batch, expires_in_minutes=PREVIEW_TTL // 60, **summary(items, problems, sample=20))
 
 
-def apply_preview(batch, caller):
+def apply_preview(batch, caller, background=False):
     with contextlib.closing(log_db()) as log:
         r = log.execute("SELECT plan, created FROM previews WHERE batch=?", (batch,)).fetchone()
     if not r or time.time() - r["created"] > PREVIEW_TTL:
         raise ValueError("Unknown or expired preview; make it again.")
-    out = run_plan(json.loads(r["plan"]), caller)
     with contextlib.closing(log_db()) as log, log:
         log.execute("DELETE FROM previews WHERE batch=?", (batch,))
-    return out
+    plan = json.loads(r["plan"])
+    return run_plan_background(plan, caller) if background else run_plan(plan, caller)
 
 
 # ---------- trash upkeep ----------
