@@ -608,8 +608,10 @@ def main(argv=None):
             for k, (apt, brew) in formats.missing().items():
                 print(f"images: {k} is not installed (apt: {apt}, Homebrew: {brew}); files that need it wait", flush=True)
             model = Model().load()
-            better_labels(c, model, improve)
+            model.finer = labels.Labels()
             result = work(c, Source(a.source), model) if waiting else "caught_up"
+            report(c, "improving labels")     # after reading files, so that a restart never holds the reading up
+            better_labels(c, model, improve)
         except SystemExit:
             report(c, "stopped")
             sys.stdout.flush()
