@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 pytest.importorskip('PIL'); np = pytest.importorskip('numpy')
 from PIL import Image
-from autograph.connectors.apple.icloud_drive import formats as F, images as I, ops, tools
+from autograph.connectors.apple.icloud_drive import formats as F, images as I, labels as L, ops, tools
 from test_file_ops import drive, rows   # noqa: F401  (fixture)
 
 
@@ -115,4 +115,53 @@ def test_index_find_and_moves_carry_tags(drive, monkeypatch):
                                                                       'Downloads/again.bin'}
     I.sync(c, cat, 1)
     assert c.execute("SELECT count(*) FROM seen WHERE status='pending'").fetchone()[0] == 0     # nothing analysed twice
+    c.close()
+
+
+def test_labels_places_and_learning(tmp_path, monkeypatch):
+    monkeypatch.setattr(L, 'HOME', tmp_path / 'labels'); monkeypatch.setattr(L.time, 'sleep', lambda s: None)
+    axis = lambda i: np.eye(8, dtype='float32')[i]
+    where = {'the flag of peru': 1, 'a photo of dog': 2, 'a photo of beagle': 3, 'a photo of poodle': 4, 'a photo of husky': 5}
+    class Words:
+        def text(self, strs): return np.stack([axis(where.get(s.lower(), 0)) for s in strs])
+    lists = {'geonames': ['Peru', 'Chile', 'Cuba'], 'openimages': ['Dog', 'Tree', 'Sky'], 'wikidata': ['One x', 'Two x', 'Three x']}
+    real = L.names
+    monkeypatch.setattr(L, 'names', lambda spec: lists.get(spec['source']) or real(spec))
+    (tmp_path / 'labels').mkdir()
+    np.savez(tmp_path / 'labels/towns.npz', at=np.array([[52.52, 13.4], [40.71, -74.0]], 'f4'), label=np.array(['Berlin, Germany', 'New York City, United States']))
+    monkeypatch.setattr(L, 'towns', lambda: None)
+    L.refresh(Words()); lab = L.Labels()
+    assert [n for n, p in lab.match([axis(1)])] == ['flag of Peru'] and lab.place(52.5, 13.3) == 'Berlin, Germany' and lab.place(0, 0) is None and lab.place(-40, -100) is None
+    c = I.connect(tmp_path / 'images.db')
+    with c:
+        for i in range(40):
+            c.execute("INSERT INTO items(id,kind,lat,lon) VALUES(?,'image',40.7,-74.1)", (i + 1,))
+            v = axis(2) + axis(3 + i % 3) * .6
+            c.execute('INSERT INTO views VALUES(?,0,?)', (i + 1, I.pack(v / np.linalg.norm(v))))
+    assert L.apply(c, lab) == 40 and L.apply(c, lab) == 0
+    r = c.execute('SELECT place, labels FROM items WHERE id=1').fetchone(); assert r[0].startswith('New York') and 'Dog' in r[1]
+    monkeypatch.setattr(L, 'kinds_of', lambda w: (dict(source='wikidata', classes='Q1', say='a photo of {}', show='{}'), ['Beagle', 'Poodle', 'Husky', 'Akita', 'Whippet']))
+    assert L.learn(c, Words()) == ['kinds-of-dog'] and L.learn(c, Words()) == []          # kept because it describes them; asked once
+    new = L.Labels(); assert new.rev != lab.rev and L.apply(c, new) == 40
+    assert 'Beagle' in c.execute('SELECT labels FROM items WHERE id=1').fetchone()[0]
+    assert c.execute("SELECT count(*) FROM words_fts WHERE words_fts MATCH 'beagle'").fetchone()[0] == 14
+    with pytest.raises(ValueError): L.get('https://example.com/list.csv')
+    assert L.clean(['Dog', 'dog', 'Q123', '<b>', 'x' * 99]) == ['Dog']
+    c.close()
+
+
+def test_gps_and_better_readers(drive, monkeypatch):
+    assert F.where({1: 'S', 2: (33, 30, 0), 3: 'E', 4: (151, 12, 0)}) == (-33.5, 151.2)
+    assert F.spot('+37.7749-122.4194+010.0/') == (37.7749, -122.4194)
+    m, cat, state = drive
+    for k, v in (('STATE', state), ('DB', state / 'images.db'), ('RESERVE', 0)): monkeypatch.setattr(I, k, v)
+    (m / 'Desktop/n.php').write_text('<?php // hello there')
+    with contextlib.closing(sqlite3.connect(cat)) as c, c: ops.insert_row(c, 'Desktop/n.php', ops.mount_entry('Desktop/n.php'))
+    c = I.connect(state / 'images.db'); I.sync(c, cat, 1); I.work(c, I.Source(str(m)), Stub())
+    waiting = lambda: [r[0] for r in c.execute("SELECT path FROM seen WHERE status='pending'")]
+    I.sync(c, cat, 1); assert not waiting()
+    monkeypatch.setitem(F.REVISION, 'text', 1); I.sync(c, cat, 1); assert 'Desktop/n.php' in waiting()
+    I.work(c, I.Source(str(m)), Stub()); I.sync(c, cat, 1); assert not waiting()
+    monkeypatch.setattr(F.shutil, 'which', lambda p: None)
+    with pytest.raises(F.NoHelper): F.run(['ffmpeg'])
     c.close()
