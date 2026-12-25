@@ -1,0 +1,166 @@
+"""iCloud Drive file operations (ops.py / autograph files) against a temp folder standing in for the mount, with the
+live checks going through `autograph transfer ls` on the temp folder (a local location). No live iCloud, no credentials."""
+import json, os, shutil, sqlite3, tempfile
+from pathlib import Path
+from unittest.mock import patch
+import pytest
+from autograph.connectors.apple.icloud_drive import ops, tools as ft, index as worker
+
+SCHEMA = Path(__file__).parent / 'fixtures' / 'icloud-catalog.sql'
+
+
+@pytest.fixture
+def drive(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp); m = tmp / 'mount'
+        for d in ('Documents/Inbox', 'Documents/Finance/Taxes', 'Documents/Autograph', 'Downloads', 'Desktop'):
+            (m / d).mkdir(parents=True)
+        files = {'Downloads/statement.pdf': b'pdf' * 10, 'Downloads/IMG_1.jpg': b'jpg', 'Downloads/IMG_2.jpg': b'jpg2',
+                 'Documents/Inbox/note.txt': b'hello', 'Documents/Finance/Taxes/2025.pdf': b'tax', 'Documents/Autograph/x.md': b'm'}
+        for p, b in files.items():
+            (m / p).write_bytes(b)
+        cat = tmp / 'icloud.db'
+        c = sqlite3.connect(cat); c.executescript(SCHEMA.read_text())
+        for p, b in files.items():
+            parts = p.split('/')
+            c.execute("INSERT INTO files VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (p, parts[-1], '/'.join(parts[:-1]), parts[1], 0, len(b), p.rsplit('.', 1)[-1], None, '2026-01-01T00:00:00Z', 'a', 'a', parts[0]))
+        c.execute("INSERT INTO files VALUES('Documents/Finance/Taxes','Taxes','Documents/Finance','Finance',1,0,NULL,NULL,NULL,'a','a','Documents')")
+        c.commit(); c.close()
+        state = tmp / 'state'; state.mkdir()
+        monkeypatch.setattr(ops, 'MOUNT', m); monkeypatch.setattr(ops, 'LIVE', str(m))
+        monkeypatch.setattr(ops, 'CAT', cat); monkeypatch.setattr(ops, 'STATE', state)
+        monkeypatch.setattr(ops, 'LOG', state / 'ops.db'); monkeypatch.setattr(ops, 'TEXT', state / 'index.db')
+        monkeypatch.setattr(ops, 'mount_ok', lambda: True)
+        t = worker.connect(state / 'index.db'); worker.sync(t, cat, 1); t.close()
+        yield m, cat, state
+
+
+def rows(cat, where='1'):
+    with sqlite3.connect(cat) as c:
+        return {r[0]: r[1:] for r in c.execute(f"SELECT path,parent,top_level,root FROM files WHERE {where}")}
+
+
+def docs(state):
+    with sqlite3.connect(state / 'index.db') as c:
+        return {r[0] for r in c.execute('SELECT path FROM docs')}
+
+
+def test_move_into_folder_updates_index_and_undo(drive):
+    m, cat, state = drive
+    r = ops.run_plan([{'op': 'mv', 'from': 'Downloads/statement.pdf', 'to': 'Documents/Finance/'}])
+    assert r['counts'] == {'done': 1}
+    assert (m / 'Documents/Finance/statement.pdf').exists() and not (m / 'Downloads/statement.pdf').exists()
+    assert rows(cat)['Documents/Finance/statement.pdf'] == ('Documents/Finance', 'Finance', 'Documents')
+    assert 'Downloads/statement.pdf' not in rows(cat)
+    assert 'Documents/Finance/statement.pdf' in docs(state)
+    u = ops.undo(r['batch'])
+    assert u['counts'] == {'done': 1} and (m / 'Downloads/statement.pdf').exists()
+    assert rows(cat)['Downloads/statement.pdf'] == ('Downloads', 'statement.pdf', 'Downloads')
+    assert ops.history(5)[0]['batch'] == u['batch']
+
+
+def test_folder_move_rewrites_descendants(drive):
+    m, cat, state = drive
+    r = ops.run_plan([{'op': 'mv', 'from': 'Documents/Finance/Taxes', 'to': 'Desktop/Old taxes'}])
+    assert r['counts'] == {'done': 1}
+    got = rows(cat)
+    assert got['Desktop/Old taxes/2025.pdf'] == ('Desktop/Old taxes', 'Old taxes', 'Desktop')
+    assert 'Desktop/Old taxes' not in got          # top-level folders have no row of their own
+    assert not any(p.startswith('Documents/Finance/Taxes') for p in got)
+    assert 'Desktop/Old taxes/2025.pdf' in docs(state)
+    ops.undo(r['batch'])
+    assert rows(cat)['Documents/Finance/Taxes/2025.pdf'][0] == 'Documents/Finance/Taxes'
+    assert 'Documents/Finance/Taxes' in rows(cat)
+
+
+def test_rules(drive):
+    m, cat, state = drive
+    (m / 'Documents/Finance/statement.pdf').write_bytes(b'other')
+    r = ops.run_plan([{'op': 'mv', 'from': 'Downloads/statement.pdf', 'to': 'Documents/Finance/'}])
+    assert r['count'] == 0 and 'nothing is overwritten' in r['problems'][0]['problem']
+    r = ops.run_plan([{'op': 'mv', 'from': 'Downloads/statement.pdf', 'to': 'Documents/Finance/', 'on_conflict': 'rename'}])
+    assert (m / 'Documents/Finance/statement (2).pdf').exists()
+    for bad in ({'op': 'mv', 'from': 'Documents/Autograph/x.md', 'to': 'Desktop/'},
+                {'op': 'mv', 'from': 'Downloads/IMG_1.jpg', 'to': 'Documents/Autograph/'},
+                {'op': 'mv', 'from': '../etc/passwd', 'to': 'Desktop/'},
+                {'op': 'mv', 'from': 'Documents/Finance', 'to': 'Documents/Finance/Taxes/'},
+                {'op': 'mv', 'from': 'Downloads/missing.pdf', 'to': 'Desktop/'}):
+        r = ops.run_plan([bad])
+        assert r['count'] == 0 and r['problems'], bad
+    assert (m / 'Downloads/IMG_1.jpg').exists() and (m / 'Documents/Autograph/x.md').exists()
+    # Documents-relative paths still work
+    r = ops.run_plan([{'op': 'rename', 'from': 'Inbox/note.txt', 'to': 'renamed.txt'}])
+    assert (m / 'Documents/Inbox/renamed.txt').exists() and 'Documents/Inbox/renamed.txt' in rows(cat)
+
+
+def test_trash_and_undo_restore_rows(drive):
+    m, cat, state = drive
+    r = ops.run_plan([{'op': 'trash', 'from': 'Documents/Finance/Taxes'}])
+    assert r['counts'] == {'done': 1}
+    assert not (m / 'Documents/Finance/Taxes').exists()
+    assert list((m / ops.TRASH).glob('*/Documents/Finance/Taxes/2025.pdf'))
+    assert not any(p.startswith('Documents/Finance/Taxes') for p in rows(cat))
+    ops.undo(r['batch'])
+    assert (m / 'Documents/Finance/Taxes/2025.pdf').exists()
+    assert 'Documents/Finance/Taxes/2025.pdf' in rows(cat) and 'Documents/Finance/Taxes' in rows(cat)
+    assert ops.empty_trash(0, dry_run=True)['purged'] == []      # today's folder is never older than 0 days
+
+
+def test_copy_mkdir_put_and_their_undo(drive):
+    m, cat, state = drive
+    r = ops.run_plan([{'op': 'mkdir', 'to': 'Documents/Archive/2026'},
+                      {'op': 'cp', 'from': 'Documents/Inbox/note.txt', 'to': 'Documents/Archive/2026/'}])
+    assert r['counts'] == {'done': 2}
+    assert (m / 'Documents/Archive/2026/note.txt').read_bytes() == b'hello'
+    assert 'Documents/Archive/2026/note.txt' in rows(cat) and 'Documents/Archive/2026' in rows(cat)
+    assert 'Documents/Archive/2026/note.txt' in docs(state)       # copy keeps the extracted text
+    ops.undo(r['batch'])
+    assert not (m / 'Documents/Archive/2026/note.txt').exists()    # the copy went to the trash, not deleted
+    assert list((m / ops.TRASH).glob('*/Documents/Archive/2026/note.txt'))
+    p = ops.put('Desktop/made in chat.md', b'# Plan\nhello\n')
+    assert p['state'] == 'done' and (m / 'Desktop/made in chat.md').exists() and 'Desktop/made in chat.md' in rows(cat)
+    with pytest.raises(FileExistsError):
+        ops.put('Desktop/made in chat.md', b'again')
+
+
+def test_find_from_index(drive):
+    m, cat, state = drive
+    r = ops.find(folder='Downloads', ext='jpg')
+    assert r['matches'] == 2
+    assert ops.find(name='IMG_*')['matches'] == 2
+    assert ops.find(group='ext')['rows'][0]['n'] >= 2
+    assert ops.find(folder='Documents')['matches'] == 2            # the mirror is left out
+    assert [e['name'] for e in ops.ls('Documents')] == ['Finance', 'Inbox']
+
+
+def test_login_problem_stops_and_resume(drive):
+    m, cat, state = drive
+    def failing(*a, **k):
+        raise ops.LoginError(ops.LOGIN_HINT)
+    with patch.object(ops, 'live_list', failing), patch.object(ops, '_do', failing):
+        r = ops.run_plan([{'op': 'cp', 'from': 'Downloads/IMG_1.jpg', 'to': 'Desktop/'}])
+    assert 'reconnect' in r['stopped'] and r['counts'] == {'not_run': 1}
+    r2 = ops.resume(r['batch'])
+    assert r2['counts'] == {'done': 1} and (m / 'Desktop/IMG_1.jpg').exists()
+
+
+def test_chat_tools_preview_over_limit(drive, monkeypatch):
+    m, cat, state = drive
+    from autograph.connectors.apple.icloud_drive import file_tools as t
+    for i in range(25):
+        (m / f'Downloads/s{i}.png').write_bytes(b'x')
+    plan = [{'from': f'Downloads/s{i}.png', 'to': 'Documents/Inbox/'} for i in range(25)]
+    out = t.HANDLERS['files_move']({'items': plan})
+    assert out['preview'] and out['count'] == 25 and not (m / 'Documents/Inbox/s0.png').exists()
+    done = t.HANDLERS['files_apply']({'preview': out['preview']})
+    assert done['counts'] == {'done': 25} and (m / 'Documents/Inbox/s24.png').exists()
+    small = t.HANDLERS['files_move']({'items': [{'from': 'Downloads/IMG_1.jpg', 'to': 'Desktop/'}]})
+    assert small['counts'] == {'done': 1}
+    assert t.HANDLERS['files_find']({'folder': 'Desktop'})['matches'] == 1
+    w = t.HANDLERS['files_write']({'path': 'Documents/Inbox/from chat.txt', 'text': 'hi'})
+    assert w['state'] == 'done'
+    assert t.HANDLERS['files_undo']({'batch': small['batch']})['counts'] == {'done': 1}
+    names = {d['name'] for d in t.TOOLS}
+    assert {'files_find', 'files_list', 'files_move', 'files_trash', 'files_undo', 'files_apply'} <= names
+    assert all(d['annotations']['readOnlyHint'] is (d['name'] in t.READ_ONLY) for d in t.TOOLS)

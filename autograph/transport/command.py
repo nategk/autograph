@@ -4,11 +4,14 @@
       copy the files in SRC into DST (never deletes at DST; --move removes each source file once it has arrived)
   autograph transfer serve SRC [--socket PATH] -- COMMAND ARGS...
       run COMMAND with "{}" replaced by SRC as a readable source (a local path, or http+unix://SOCKET for rclone)
+  autograph transfer ls LOCATION
+      list one folder as it is right now, as JSON (exit 3: no such folder, 4: the remote refused the login)
   autograph transfer locations
       the named locations in _meta/locations.toml and the method each uses
 
 A location is a folder here, rclone:REMOTE:PATH, ssh:HOST:PATH, or @name[/SUBPATH] (see autograph/transport/location.py)."""
 import argparse
+import json
 import os
 import sys
 
@@ -45,6 +48,20 @@ def main(argv):
             ap.add_argument("--socket", default=os.path.join(settings.SHARE, "transfer", "serve.sock"))
             a = ap.parse_args(head)
             return serve_mod.run(a.src, tail, a.socket)
+        if cmd == "ls":
+            from . import listing
+            if len(rest) != 1:
+                print("usage: autograph transfer ls LOCATION", file=sys.stderr)
+                return 2
+            try:
+                print(json.dumps(listing.ls(rest[0]), ensure_ascii=False))
+                return 0
+            except listing.LoginError as e:
+                print(f"transfer: login refused: {e}", file=sys.stderr)
+                return 4
+            except FileNotFoundError as e:
+                print(f"transfer: no such folder: {e}", file=sys.stderr)
+                return 3
         if cmd == "locations":
             table = names()
             if not table:
