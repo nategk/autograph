@@ -2,17 +2,20 @@
 
 The document text index (index.py) covers text documents; this one looks at everything else, and at PDF and Office files as
 pictures. For each file in the catalog (AUTOGRAPH_ICLOUD_DB), <share>/files/images.db keeps, whatever its size:
-  facts       kind of file, dimensions, length, date taken, camera, whether it has GPS, SHA-256 (exact duplicates)
+  facts       kind of file, dimensions, length, date taken, camera, place (from GPS), SHA-256 (exact duplicates)
   tags        zero-shot scores against TAGS (screenshot, people, document, ...): top tag + top 3
+  labels      up to five finer names from open catalogues ("flag of Mexico", "espresso"; see labels.py)
   dhash       64-bit difference hash: identical hashes = the same picture resized or re-saved
   views       a SigLIP vector (768 bytes) per picture, page, slide or video frame, for search by description (search())
   text        words found inside (formats.py) or read off the picture by OCR, secrets masked, full-text searchable
 Copies share one entry: a file with a known name, size and date, or known contents, is not analysed twice.
 Files are read as in index.py, from a folder or http+unix://SOCKET, each downloaded to a private temporary file and removed:
   autograph transfer serve @icloud-drive --dir-cache 10m -- autograph run apple-icloud-drive images --source {}
+On a Mac, or wherever iCloud Drive is a folder, --source is that folder and nothing else changes. The index, labels and
+model are plain files under <share> with paths relative to iCloud Drive: copy them to another machine and it carries on.
 The model folder (AUTOGRAPH_IMAGE_MODEL, default <share>/models/siglip) holds onnx/vision_model_quantized.onnx,
 onnx/text_model_quantized.onnx and tokenizer.json (google/siglip-base-patch16-224, quantised). Needs the [images] extra.
-AUTOGRAPH_IMAGE_THREADS (default 2) model threads. Resource limits belong to the service (deploy/linux/autograph-icloud-images.service).
+AUTOGRAPH_IMAGE_THREADS (default 1) threads per picture; several pictures are looked at side by side. Resource limits belong to the service (deploy/linux/autograph-icloud-images.service).
 Exit 0 when caught up, 75 at a checkpoint (the service restarts it); a stop loses only the files in hand."""
 from autograph.core import settings, vault
 import concurrent.futures as cf
@@ -35,7 +38,7 @@ import sys
 import time
 from urllib.parse import quote
 
-from . import formats
+from . import formats, labels
 from .extract import FORMATS, chunks
 from .index import CAT, Skip, Source, _same_mtime
 from .paths import MIRROR_PATH, NOT_MIRROR
@@ -43,7 +46,7 @@ from .paths import MIRROR_PATH, NOT_MIRROR
 STATE = Path(settings.SHARE) / "files"
 DB = STATE / "images.db"
 MODEL = Path(os.path.expanduser(os.environ.get("AUTOGRAPH_IMAGE_MODEL") or Path(settings.SHARE) / "models" / "siglip"))
-THREADS = int(os.environ.get("AUTOGRAPH_IMAGE_THREADS") or 2)
+THREADS = int(os.environ.get("AUTOGRAPH_IMAGE_THREADS") or 1)
 WORKERS = 8                  # files in hand; most of the time each waits for the drive
 HUGE = 1 << 30               # one of these at a time
 RESERVE = 15 << 30           # disk space that always stays free
@@ -77,7 +80,8 @@ PRAGMA foreign_keys=ON;
 PRAGMA busy_timeout=20000;
 CREATE TABLE IF NOT EXISTS items(
  id INTEGER PRIMARY KEY, sha BLOB UNIQUE, kind TEXT, width INTEGER, height INTEGER, seconds REAL, taken TEXT, camera TEXT,
- gps INTEGER, tag TEXT, tag_score REAL, tags TEXT, dhash TEXT, chars INTEGER NOT NULL DEFAULT 0, note TEXT);
+ gps INTEGER, tag TEXT, tag_score REAL, tags TEXT, dhash TEXT, chars INTEGER NOT NULL DEFAULT 0, note TEXT,
+ lat REAL, lon REAL, place TEXT, labels TEXT, labels_rev INTEGER, reader INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS item_tag ON items(tag);
 CREATE INDEX IF NOT EXISTS item_dhash ON items(dhash);
 CREATE TABLE IF NOT EXISTS seen(
@@ -167,6 +171,8 @@ def sync(c, cat=CAT, minimum=1000):
         # interrupted without a clean stop (power, out of memory): those files go to the back of the queue
         c.execute("""UPDATE seen SET status=CASE WHEN attempts>=4 THEN 'gave_up' ELSE 'retry' END, reason='interrupted', priority=8, retry=0
             WHERE status='working'""")
+        for kind, rev in formats.REVISION.items():        # a better reader: its files are read again, last in line
+            c.execute("UPDATE seen SET status='pending', attempts=0, retry=0, item=NULL, priority=8 WHERE item IN (SELECT id FROM items WHERE kind=? AND reader<?)", (kind, rev))
         c.execute("DELETE FROM items WHERE NOT EXISTS(SELECT 1 FROM seen WHERE seen.item=items.id)")
         c.execute("INSERT OR REPLACE INTO meta VALUES('catalog',?)", (now(),))
 
@@ -181,7 +187,9 @@ class Model:
         o = ort.SessionOptions()
         o.intra_op_num_threads = threads
         o.inter_op_num_threads = 1
-        self.folder, self.opts, self.vision, self.names = folder, o, None, list(TAGS)
+        o.add_session_config_entry("session.intra_op.allow_spinning", "0")      # wait without burning the CPU share
+        o.enable_cpu_mem_arena = False
+        self.folder, self.opts, self.vision, self.names, self.finer = folder, o, None, list(TAGS), None
 
     def load(self):
         """The picture half and the tag sentences; a text search never needs them."""
@@ -323,15 +331,22 @@ def analyse(f, name, model, scan_budget=2 * 3600):
     """Everything worth keeping about one file."""
     try:
         o = formats.look(f, name)
+    except formats.NoHelper as e:
+        raise Skip(f"needs {e}") from None
     except formats.Unreadable as e:            # it arrived whole and does not open: useful to know when cleaning up
         o = formats.Look("damaged", note=str(e))
     res = dict(kind=o.kind, width=o.width, height=o.height, seconds=o.seconds, taken=o.taken, camera=o.camera, gps=o.gps, note=o.note,
-               tag=None, tag_score=None, tags=None, dhash=None, views=[])
+               tag=None, tag_score=None, tags=None, dhash=None, views=[], lat=o.at and o.at[0], lon=o.at and o.at[1])
+    finer = getattr(model, "finer", None)
+    if finer:
+        res["place"] = finer.place(res["lat"], res["lon"])
     said = []
     if o.views:
         vecs = [model.embed(v) for v in o.views]
         mean = sum(vecs) / len(vecs)
         top = model.tags(mean / (mean @ mean) ** .5)
+        if finer:
+            res["labels"] = finer.match(vecs)
         res.update(tag=top[0][0], tag_score=top[0][1], tags=json.dumps(top), views=[pack(v) for v in vecs])
         if len(o.views) == 1 or o.kind in ("photoshop", "pdf", "illustrator"):
             res["dhash"] = dhash(o.views[0])
@@ -339,7 +354,7 @@ def analyse(f, name, model, scan_budget=2 * 3600):
             for i, (v, im) in enumerate(zip(vecs, o.views)):
                 first = model.tags(v)
                 if any(t in READS and p >= .15 for t, p in first[:2 if p_low(first) else 1]):
-                    t = ocr(im, f)
+                    t = ocr(o.larger() if o.larger and i == 0 else im, f)
                     if t.strip() and t not in said:
                         said.append(t)
 
@@ -367,7 +382,7 @@ def analyse(f, name, model, scan_budget=2 * 3600):
             if s.strip():
                 res["text"].append((total, s))
                 total += len(s)
-    res["chars"] = total
+    res.update(chars=total, reader=formats.REVISION.get(o.kind, 0))
     return res
 
 
@@ -375,7 +390,7 @@ def p_low(top):
     return top[0][1] < .7
 
 
-FACTS = ("kind", "width", "height", "seconds", "taken", "camera", "gps", "tag", "tag_score", "tags", "dhash", "chars", "note")
+FACTS = ("kind", "width", "height", "seconds", "taken", "camera", "gps", "tag", "tag_score", "tags", "dhash", "chars", "note", "lat", "lon", "reader")
 
 
 def known(c, sha):
@@ -383,7 +398,7 @@ def known(c, sha):
     return r and r[0]
 
 
-def save(c, path, sha, res):
+def save(c, path, sha, res, rev=None):
     with c:
         item = known(c, sha)
         if item is None:
@@ -391,6 +406,8 @@ def save(c, path, sha, res):
                              (sha, *(res[k] for k in FACTS))).lastrowid
             c.executemany("INSERT INTO views VALUES(?,?,?)", ((item, n, v) for n, v in enumerate(res["views"])))
             c.executemany("INSERT INTO words(item,pos,text) VALUES(?,?,?)", ((item, pos, s) for pos, s in res["text"]))
+            if rev is not None:
+                labels.store(c, item, res.get("labels") or [], res.get("place"), rev)
         c.execute("UPDATE seen SET status='indexed', reason=NULL, checked=unixepoch(), retry=0, item=? WHERE path=?", (item, path))
 
 
@@ -398,6 +415,10 @@ def fail(c, row, exc):
     reason = str(exc) if isinstance(exc, Skip) else f"{type(exc).__name__}: {exc}"
     n = row["attempts"] + 1
     wait = [1800, 7200, 21600, 86400, 259200][min(n - 1, 4)]
+    if reason.startswith("needs "):                  # not the drive's fault, and one program should not stop the rest
+        with c:
+            c.execute("UPDATE seen SET status='retry', reason=?, checked=unixepoch(), retry=unixepoch()+86400, attempts=0 WHERE path=?", (reason, row["path"]))
+        return False
     drive = isinstance(exc, (Skip, OSError, http.client.HTTPException))
     with c:                       # a program error in one file is tried three times, a delivery problem until it works
         c.execute("UPDATE seen SET status=?, reason=?, attempts=?, checked=unixepoch(), retry=unixepoch()+? WHERE path=?",
@@ -473,7 +494,7 @@ def work(c, src, model, budget=3 * 3600, tmp=None):
                 row = window.pop(fut)
                 try:
                     sha, res = fut.result()
-                    save(c, row["path"], sha, res) if res else link(c, row["path"], sha)
+                    save(c, row["path"], sha, res, model.finer.rev if getattr(model, "finer", None) else None) if res else link(c, row["path"], sha)
                     got_bytes += row["size"]
                     errors = 0
                 except (sqlite3.Error, MemoryError):
@@ -523,15 +544,29 @@ def search(query, limit=20, folder=None, model=None, db=DB):
                 best[chunk[i][0]] = max(best.get(chunk[i][0], -1), float(s[i]))
         out = []
         for item, sc in sorted(best.items(), key=lambda x: -x[1])[:limit]:
-            tag, kind, seconds = c.execute("SELECT tag, kind, seconds FROM items WHERE id=?", (item,)).fetchone()
+            tag, kind, seconds, fine, place = c.execute("SELECT tag, kind, seconds, labels, place FROM items WHERE id=?", (item,)).fetchone()
             sql, a = "SELECT path FROM seen WHERE item=?", [item]
             if folder:
                 sql, a = sql + " AND path LIKE ? ESCAPE '\\'", a + args
             paths = [r[0] for r in c.execute(sql + " ORDER BY length(path)", a)]
             if paths:
                 out.append(dict(path=paths[0], score=round(sc, 3), tag=tag, kind=kind, **({"seconds": seconds} if seconds else {}),
+                                **({"labels": [n for n, _ in json.loads(fine)]} if fine else {}), **({"place": place} if place else {}),
                                 **({"copies": paths[1:6]} if len(paths) > 1 else {})))
     return out
+
+
+def better_labels(c, model, improve=True):
+    """Once a day: refresh old catalogues, look for new ones that describe these files, and label earlier files with them."""
+    if improve:
+        labels.refresh(model)
+        model.finer = labels.Labels()
+        labels.apply(c, model.finer)
+        labels.learn(c, model)
+        with c:
+            c.execute("INSERT OR REPLACE INTO meta VALUES('learned',?)", (now(),))
+    model.finer = labels.Labels()
+    labels.apply(c, model.finer)
 
 
 def main(argv=None):
@@ -554,12 +589,19 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     with contextlib.closing(connect()) as c:
         sync(c)
-        if not c.execute("SELECT 1 FROM seen WHERE status IN ('pending','retry') AND retry<=unixepoch() LIMIT 1").fetchone():
+        waiting = c.execute("SELECT 1 FROM seen WHERE status IN ('pending','retry') AND retry<=unixepoch() LIMIT 1").fetchone()
+        last = c.execute("SELECT v FROM meta WHERE k='learned'").fetchone()
+        improve = not last or last[0] < (dt.datetime.now() - dt.timedelta(days=1)).isoformat()
+        if not waiting and not improve:
             report(c, "caught_up")
             return
         report(c, "starting")
         try:
-            result = work(c, Source(a.source), Model().load())
+            for k, (apt, brew) in formats.missing().items():
+                print(f"images: {k} is not installed (apt: {apt}, Homebrew: {brew}); files that need it wait", flush=True)
+            model = Model().load()
+            better_labels(c, model, improve)
+            result = work(c, Source(a.source), model) if waiting else "caught_up"
         except SystemExit:
             report(c, "stopped")
             sys.stdout.flush()

@@ -28,7 +28,6 @@ import sqlite3
 import subprocess
 import sys
 import time
-import zipfile
 
 from autograph.core import settings
 from autograph.connectors.apple.icloud_drive.paths import MIRROR_PATH, ROOTS, TRASH, in_mirror, normalize, split, valid
@@ -421,7 +420,13 @@ def _do(it):
 def _broken_package(f):
     """A zip without its index: iCloud lists a package's size on disk but sends a zip of another length, padded or cut."""
     with open(f, "rb") as h:
-        return h.read(4) == b"PK\3\4" and not zipfile.is_zipfile(f)
+        if h.read(4) != b"PK\3\4":
+            return False
+        h.seek(max(0, f.stat().st_size - 65557))
+        tail = h.read()
+    at = tail.rfind(b"PK\5\6")
+    extra = tail[at + 22 + int.from_bytes(tail[at + 20:at + 22], "little"):]
+    return at < 0 or bool(extra) and not extra.strip(b"\0")
 
 
 def verify(items):

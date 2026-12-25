@@ -6,6 +6,8 @@ gets an answer; one that holds neither pictures nor text comes back as its bare 
   design     Sketch (zip and the older SQLite form), Figma/FigJam, Keynote/Pages/Numbers, InDesign, Flash (SWF, FLA),
              SketchUp, DWG, OmniGraffle, 3D meshes: their previews, embedded pictures and the words in them
   text       code, web pages, plists, chats, saved mail, old Office files; names inside archives; audio tags
+Improving a reader: raise its number in REVISION, and only files of that kind are read again.
+HELPERS are ordinary command-line programs (apt on Linux, Homebrew on a Mac); without one, its formats are skipped, not failed.
 Files are untrusted: helpers run with a time and memory limit, macros and scripts never run, nothing is fetched."""
 import base64
 import bz2
@@ -22,6 +24,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import sqlite3
 import struct
 import subprocess
@@ -43,9 +46,18 @@ AUDIO = set("mp3 m4a wav aif aiff aac flac ogg wma caf amr m4b m4p mid pcm".spli
 LOW_VALUE = set("js mjs css map scss scssc less svn-base glif pot po lock min json xsd dtd strings".split())
 FONTS = set("ttf otf ttc dfont".split())
 
+REVISION = {}               # kind -> number, 0 if absent; e.g. {"flash": 1} after teaching swf() something new
+HELPERS = {"tesseract": "tesseract-ocr|tesseract", "pdftoppm": "poppler-utils|poppler", "ffmpeg": "ffmpeg|ffmpeg", "exiftool": "libimage-exiftool-perl|exiftool",
+           "rsvg-convert": "librsvg2-bin|librsvg", "gs": "ghostscript|ghostscript", "vipsthumbnail": "libvips-tools|vips", "catdoc": "catdoc|catdoc",
+           "7z": "7zip|sevenzip", "zstd": "zstd|zstd", "file": "file|file"}
+
 
 class Unreadable(Exception):
     pass
+
+
+class NoHelper(Exception):
+    """A program this format needs is not installed: the file waits for it."""
 
 
 @dataclass
@@ -61,6 +73,8 @@ class Look:
     taken: str = None
     camera: str = None
     gps: int = 0
+    at: tuple = None                               # latitude, longitude
+    larger: object = None                          # callable -> the picture at reading size, when views[0] is smaller
     note: str = None
 
 
@@ -68,9 +82,15 @@ class Look:
 
 def run(cmd, timeout=120, mem=2048, **kw):
     """A helper program, first in line if memory runs out, with its own memory limit."""
-    pre = ["choom", "-n", "900", "--", "prlimit", f"--as={mem * 1024 * 1024}", "--core=0", "--"]
+    cmd = [str(c) for c in cmd]
+    if not shutil.which(cmd[0]) and cmd[0] == "7z" and shutil.which("7zz"):
+        cmd[0] = "7zz"
+    if not shutil.which(cmd[0]):
+        raise NoHelper(cmd[0])
+    pre = (["choom", "-n", "900", "--"] if shutil.which("choom") else []) + \
+          (["prlimit", f"--as={mem * 1024 * 1024}", "--core=0", "--"] if shutil.which("prlimit") else [])
     env = dict(os.environ, OMP_THREAD_LIMIT="1", VIPS_CONCURRENCY="1", LC_ALL="C.UTF-8")
-    return subprocess.run(pre + [str(c) for c in cmd], stdin=subprocess.DEVNULL, stdout=kw.pop("stdout", subprocess.PIPE),
+    return subprocess.run(pre + cmd, stdin=subprocess.DEVNULL, stdout=kw.pop("stdout", subprocess.PIPE),
                           stderr=subprocess.DEVNULL, timeout=timeout, env=env, **kw)
 
 
@@ -114,6 +134,8 @@ def decode(src, side=SIDE):
 def quiet(fn, *a):
     try:
         return fn(*a)
+    except NoHelper:
+        raise
     except Exception:
         return None
 
@@ -201,11 +223,12 @@ def xmp_pictures(b):
 def exif(path):
     """Facts from any camera file: size, when, which camera, whether it has a place."""
     p = run(["exiftool", "-j", "-n", "-fast", "-ImageWidth", "-ImageHeight", "-DateTimeOriginal", "-CreateDate", "-Make",
-             "-Model", "-GPSLatitude", "-Orientation", path], 60)
+             "-Model", "-Composite:GPSLatitude", "-Composite:GPSLongitude", "-Orientation", path], 60)
     d = (json.loads(p.stdout or b"[{}]") or [{}])[0]
     when = str(d.get("DateTimeOriginal") or d.get("CreateDate") or "")
     return dict(width=d.get("ImageWidth"), height=d.get("ImageHeight"), camera=camera(d.get("Make"), d.get("Model")),
-                taken=stamp(when), gps=1 if d.get("GPSLatitude") else 0), d.get("Orientation")
+                taken=stamp(when), gps=1 if d.get("GPSLatitude") else 0,
+                at=(d["GPSLatitude"], d["GPSLongitude"]) if isinstance(d.get("GPSLatitude"), (int, float)) and isinstance(d.get("GPSLongitude"), (int, float)) else None), d.get("Orientation")
 
 
 def camera(make, model):
@@ -236,7 +259,8 @@ def picture(path, name=""):
             sub = e.get_ifd(0x8769)
             o.taken = stamp(sub.get(36867) or e.get(306))
             o.camera = camera(e.get(271), e.get(272))
-            o.gps = 1 if e.get_ifd(0x8825) else 0
+            o.at = quiet(where, e.get_ifd(0x8825))
+            o.gps = 1 if o.at else 0
             turn = e.get(274)
         except Exception:
             turn = None
@@ -244,12 +268,24 @@ def picture(path, name=""):
         if big > 40_000_000 and im.format != "JPEG":
             o.views = [vips(path)]
             return o
+        turn = turn if im.format not in ("HEIF", "HEIC") else None
+        # a photo from a camera is looked at small, which is several times faster; if it shows a page it is read again larger
+        side = 1000 if o.camera and im.format == "JPEG" else SIDE
         with HEAVY if big > 12_000_000 else threading.Lock():
             if im.format == "JPEG":
-                im.draft("RGB", (SIDE, SIDE))
-            v = flat(im)
-        o.views = [upright(v, turn if im.format not in ("HEIF", "HEIC") else None)]
+                im.draft("RGB", (side, side))
+            v = flat(im, side)
+        o.views = [upright(v, turn)]
+        if side < SIDE < max(o.width, o.height):
+            o.larger = lambda: upright(decode(path), turn)
     return o
+
+
+def where(g):
+    """Decimal degrees from a photo's GPS block."""
+    d = lambda v: float(v[0]) + float(v[1]) / 60 + float(v[2]) / 3600
+    lat, lon = d(g[2]) * (-1 if g.get(1) == "S" else 1), d(g[4]) * (-1 if g.get(3) == "W" else 1)
+    return (round(lat, 5), round(lon, 5)) if -90 <= lat <= 90 and -180 <= lon <= 180 and (lat or lon) else None
 
 
 def upright(im, turn):
@@ -391,6 +427,11 @@ def probe(path):
     return json.loads(p.stdout or b"{}")
 
 
+def spot(s):
+    m = re.match(r"([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)", str(s or ""))
+    return (float(m[1]), float(m[2])) if m and abs(float(m[1])) <= 90 and abs(float(m[2])) <= 180 else None
+
+
 def video(path, name=""):
     d = probe(path)
     fmt, streams = d.get("format", {}), d.get("streams", [])
@@ -407,7 +448,8 @@ def video(path, name=""):
     o = Look("video", seconds=seconds, width=pics[0].get("width"), height=pics[0].get("height"), text=[n + "\n" for n in names],
              taken=stamp(tags.get("com.apple.quicktime.creationdate") or tags.get("creation_time")),
              camera=camera(tags.get("com.apple.quicktime.make") or tags.get("make"), tags.get("com.apple.quicktime.model") or tags.get("model")),
-             gps=1 if any("location" in k for k in tags) else 0)
+             at=spot(tags.get("com.apple.quicktime.location.iso6709") or tags.get("location")))
+    o.gps = 1 if o.at else 0
     n = min(12, max(1, int((seconds or 0) // 8) + 1))
     for i in range(n):
         at = (seconds or 0) * (i + .5) / n
@@ -1061,14 +1103,21 @@ def strip(s):
 
 
 def pieces(path, limit):
-    from .extract import plain
+    import codecs
     with open(path, "rb") as f:
-        got = 0
-        for s in plain(f):
-            yield s
+        head = f.read(4096)
+        f.seek(0)
+        code = "utf-16" if head[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+        if code == "utf-8-sig":
+            try:
+                codecs.getincrementaldecoder("utf-8")().decode(head)
+            except UnicodeDecodeError:
+                code = "cp1252"
+        read, got = codecs.getincrementaldecoder(code)("replace"), 0
+        while got <= limit and (block := f.read(65536)):
+            s = read.decode(block)
             got += len(s)
-            if got > limit:
-                return
+            yield s
 
 
 def text(path, name=""):
@@ -1081,7 +1130,8 @@ def text(path, name=""):
         raw = Path(path).read_bytes()[:80_000_000].decode("utf-8", "replace")
         times = re.findall(r"<time>([^<]+)<", raw)
         words = re.findall(r"(?s)<(?:name|desc|cmt|type|keywords|author)>(?:<!\[CDATA\[)?([^<\]]+)", raw)
-        return Look("track", text=[w.strip() + "\n" for w in dict.fromkeys(words)][:5000], taken=stamp(times[0]) if times else None, gps=1)
+        first = re.search(r'lat="([-\d.]+)" lon="([-\d.]+)"', raw)
+        return Look("track", at=(float(first[1]), float(first[2])) if first else None, text=[w.strip() + "\n" for w in dict.fromkeys(words)][:5000], taken=stamp(times[0]) if times else None, gps=1)
     kind, cap = "text", CODE if e in LOW_VALUE else TEXT
     if e in ("html", "htm", "shtml", "xml", "xhtml", "svg", "webloc", "plist", "bmml", "glif", "xmp", "rss", "xib", "storyboard", "graffle") or head.lstrip()[:5].lower() in (b"<?xml", b"<html", b"<!doc"):
         big = "".join(pieces(path, 40_000_000))
@@ -1204,6 +1254,11 @@ def database(path, name=""):
     with sqlite3.connect(Path(path).as_uri() + "?mode=ro&immutable=1", uri=True) as c:
         t = quiet(lambda: [r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")]) or []
     return Look("database", text=[n + "\n" for n in t], note=f"{len(t)} tables")
+
+
+def missing():
+    """Helper programs this machine lacks: {program: (apt package, Homebrew formula)}."""
+    return {k: tuple(v.split("|")) for k, v in HELPERS.items() if not shutil.which(k) and not (k == "7z" and shutil.which("7zz"))}
 
 
 # ---------- which is it ----------
