@@ -46,7 +46,7 @@ AUDIO = set("mp3 m4a wav aif aiff aac flac ogg wma caf amr m4b m4p mid pcm".spli
 LOW_VALUE = set("js mjs css map scss scssc less svn-base glif pot po lock min json xsd dtd strings".split())
 FONTS = set("ttf otf ttc dfont".split())
 
-REVISION = {}               # kind -> number, 0 if absent; e.g. {"flash": 1} after teaching swf() something new
+REVISION = {"video": 1, "audio": 1}               # 1: their sound is kept for speech.py. kind -> number, 0 if absent; e.g. {"flash": 1} after teaching swf() something new
 HELPERS = {"tesseract": "tesseract-ocr|tesseract", "pdftoppm": "poppler-utils|poppler", "ffmpeg": "ffmpeg|ffmpeg", "exiftool": "libimage-exiftool-perl|exiftool",
            "rsvg-convert": "librsvg2-bin|librsvg", "gs": "ghostscript|ghostscript", "vipsthumbnail": "libvips-tools|vips", "catdoc": "catdoc|catdoc",
            "7z": "7zip|sevenzip", "zstd": "zstd|zstd", "file": "file|file"}

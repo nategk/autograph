@@ -25,7 +25,7 @@ def tool(name,title,description,properties,required=()):
 
 TOOLS=[
     tool('files_search','Search iCloud Drive files',
-         'Search the local index of iCloud Drive (Documents, Desktop, Downloads, Shortcuts). Returns matching text excerpts (documents, design files, code, mail, words read off screenshots and scans, and what photos show and where they were taken) and/or filenames and folder paths. Coverage grows during indexing. Read results with files_read.'+WARN,
+         'Search the local index of iCloud Drive (Documents, Desktop, Downloads, Shortcuts). Returns matching text excerpts (documents, design files, code, mail, words read off screenshots and scans, words spoken in audio and video with their time, and what photos show and where they were taken) and/or filenames and folder paths. Coverage grows during indexing. Read results with files_read.'+WARN,
          {'query':{'type':'string','description':'Words to match together. Use double quotes for an exact phrase or a trailing * for a prefix.'},
           'folder':{'type':'string','description':'Optional folder relative to iCloud Drive (e.g. Documents/Finance or Downloads), including its descendants. A path without a root folder means Documents.'},
           'scope':{'type':'string','enum':['all','text','path'],'description':'Default all.'},

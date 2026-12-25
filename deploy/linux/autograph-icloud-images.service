@@ -1,6 +1,6 @@
 # Long-running, low-priority index of what every iCloud Drive file shows and says (systemd user unit; see images.py).
 # Install: cp to ~/.config/systemd/user/ && systemctl --user enable --now autograph-icloud-images
-# Needs: the [images] extra, the SigLIP model folder, and tesseract-ocr, poppler-utils, ghostscript, librsvg2-bin,
+# Needs: the [images] extra ([speech] to hear recordings), the SigLIP model folder, and tesseract-ocr, poppler-utils, ghostscript, librsvg2-bin,
 # libvips-tools, ffmpeg, libimage-exiftool-perl, catdoc, 7zip, zstd. CPUQuota=200% is half of a four-core board.
 [Unit]
 Description=Autograph iCloud Drive picture, video, design and code index
