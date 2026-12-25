@@ -20,7 +20,7 @@ OOMPolicy=continue
 Nice=19
 IOSchedulingClass=idle
 CPUQuota=200%
-MemoryHigh=2600M
+# No MemoryHigh: past it a program is slowed almost to a stop; past MemoryMax it is ended, noted and the rest goes on.
 MemoryMax=3072M
 MemorySwapMax=0
 LimitCORE=0
