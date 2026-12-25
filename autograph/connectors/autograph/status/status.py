@@ -17,7 +17,9 @@ UNITS = {"documents": "autograph-icloud-index", "everything else": "autograph-ic
 
 def _out(cmd):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=25, stdin=subprocess.DEVNULL).stdout
+        env = dict(os.environ)
+        env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")        # cron and bare shells lack it
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=25, stdin=subprocess.DEVNULL, env=env).stdout
     except (OSError, subprocess.TimeoutExpired):
         return ""
 
