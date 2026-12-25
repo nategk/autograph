@@ -341,8 +341,8 @@ def index_copy(cat, txt, src, dst, is_dir, live=None):
 
 def run_hook():
     hook = os.environ.get("AUTOGRAPH_ICLOUD_INDEX_HOOK")
-    if hook:
-        subprocess.run(hook, shell=True, timeout=300, capture_output=True)
+    if hook:          # in the background: nobody waits for the summary
+        subprocess.Popen(hook, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 # ---------- doing it ----------
