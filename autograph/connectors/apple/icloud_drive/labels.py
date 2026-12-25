@@ -101,17 +101,27 @@ def write(reg):
     t.replace(HOME / "catalogues.json")
 
 
-def fetch(name, spec, model):
-    """Download a list and turn it into vectors (about 10 names a second on a small board)."""
+def fetch(name, spec, model, until=None):
+    """Download a list and turn it into vectors (about 10 names a second on a small board). A long list is done in
+    slices kept on disk: past UNTIL (monotonic seconds) it returns None and the next call carries on."""
     import numpy as np
-    got = names(spec)
-    if len(got) < 3:
-        raise ValueError(f"{name}: only {len(got)} names")
     HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
-    v = model.text([spec["say"].format(n) for n in got]).astype("float16")
-    np.save(HOME / f"{name}.tmp.npy", v)
-    (HOME / f"{name}.tmp.npy").replace(HOME / f"{name}.npy")
-    (HOME / f"{name}.txt").write_text("\n".join(got) + "\n")
+    part, listed = HOME / f"{name}.part.npy", HOME / f"{name}.part.txt"
+    if part.exists() and listed.exists():
+        got, v = listed.read_text().splitlines(), [np.load(part)]
+    else:
+        got, v = names(spec), []
+        if len(got) < 3:
+            raise ValueError(f"{name}: only {len(got)} names")
+        listed.write_text("\n".join(got) + "\n")
+    while (done := sum(len(x) for x in v)) < len(got):
+        if until and time.monotonic() > until:
+            return None
+        v = [np.concatenate(v + [model.text([spec["say"].format(n) for n in got[done:done + 320]]).astype("float16")])]
+        np.save(HOME / f"{name}.tmp.npy", v[0])
+        (HOME / f"{name}.tmp.npy").replace(part)
+    part.replace(HOME / f"{name}.npy")
+    listed.replace(HOME / f"{name}.txt")
     return dict(spec, size=len(got), added=now())
 
 
@@ -128,8 +138,10 @@ def towns():
     (HOME / "towns.tmp.npz").replace(HOME / "towns.npz")
 
 
-def refresh(model, every_days=90):
-    """Fetch what is missing or old. A source that is down is simply tried again next time."""
+def refresh(model, every_days=90, budget=None):
+    """Fetch what is missing or old, for at most BUDGET seconds. A source that is down is simply tried again next time.
+    Returns True when nothing is left to do."""
+    until, whole = time.monotonic() + budget if budget else None, True
     reg = registry()
     for name, spec in START.items():
         if name not in reg["catalogues"] and name not in reg["tried"]:
@@ -138,7 +150,11 @@ def refresh(model, every_days=90):
     for name, spec in list(reg["catalogues"].items()):
         if not (HOME / f"{name}.npy").exists() or spec["source"] != "words" and spec.get("added", "") < old:
             try:
-                reg["catalogues"][name] = fetch(name, spec, model)
+                got = fetch(name, spec, model, until)
+                if not got:
+                    whole = False
+                    continue
+                reg["catalogues"][name] = got
                 write(reg)
                 print(f"labels: {name}: {reg['catalogues'][name]['size']} names", flush=True)
             except (OSError, ValueError) as e:
@@ -149,6 +165,7 @@ def refresh(model, every_days=90):
             towns()
         except (OSError, ValueError) as e:
             print(f"labels: towns: {e}", flush=True)
+    return whole
 
 
 class Labels:

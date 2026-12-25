@@ -565,9 +565,9 @@ def search(query, limit=20, folder=None, model=None, db=DB):
 
 
 def better_labels(c, model, improve=True):
-    """Once a day: refresh old catalogues, look for new ones that describe these files, and label earlier files with them."""
-    if improve:
-        labels.refresh(model)
+    """Finish catalogues a little at a time; once a day also look for new ones that describe these files. Then label
+    earlier files with whatever is new."""
+    if labels.refresh(model, budget=900) and improve:
         model.finer = labels.Labels()
         labels.apply(c, model.finer)
         labels.learn(c, model)
