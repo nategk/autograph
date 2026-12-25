@@ -26,6 +26,7 @@ calendar = ["icalendar", "recurring_ical_events"]
 icloud = ["lxml"]
 maps = ["playwright"]
 images = ["onnxruntime", "pillow", "pillow-heif", "tokenizers>=0.20,<1", "numpy"]   # the iCloud Drive image index
+speech = ["sherpa-onnx>=1.12,<3", "numpy"]   # what is said in audio and video
 dev = ["pytest", "fastapi", "httpx", "webauthn>=2", "lxml"]   # everything the tests import
 
 [project.scripts]

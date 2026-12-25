@@ -7,7 +7,7 @@ pictures. For each file in the catalog (AUTOGRAPH_ICLOUD_DB), <share>/files/imag
   labels      up to five finer names from open catalogues ("flag of Mexico", "espresso"; see labels.py)
   dhash       64-bit difference hash: identical hashes = the same picture resized or re-saved
   views       a SigLIP vector (768 bytes) per picture, page, slide or video frame, for search by description (search())
-  text        words found inside (formats.py) or read off the picture by OCR, secrets masked, full-text searchable
+  text        words found inside (formats.py), read off the picture by OCR or spoken (speech.py), secrets masked, full-text searchable
 Copies share one entry: a file with a known name, size and date, or known contents, is not analysed twice.
 Files are read as in index.py, from a folder or http+unix://SOCKET, each downloaded to a private temporary file and removed:
   autograph transfer serve @icloud-drive --dir-cache 10m -- autograph run apple-icloud-drive images --source {}
@@ -34,11 +34,12 @@ import shutil
 import signal
 import socket
 import sqlite3
+import subprocess
 import sys
 import time
 from urllib.parse import quote
 
-from . import formats, labels
+from . import formats, labels, speech
 from .extract import FORMATS, chunks
 from .index import CAT, Skip, Source, _same_mtime
 from .paths import MIRROR_PATH, NOT_MIRROR
@@ -111,7 +112,7 @@ def connect(db=DB):
     db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     c = sqlite3.connect(db, timeout=20)
     c.row_factory = sqlite3.Row
-    c.executescript(SCHEMA)
+    c.executescript(SCHEMA + speech.SCHEMA)
     return c
 
 
@@ -414,6 +415,8 @@ def save(c, path, sha, res, rev=None):
                              (sha, *(res[k] for k in FACTS))).lastrowid
             c.executemany("INSERT INTO views VALUES(?,?,?)", ((item, n, v) for n, v in enumerate(res["views"])))
             c.executemany("INSERT INTO words(item,pos,text) VALUES(?,?,?)", ((item, pos, s) for pos, s in res["text"]))
+            if res.get("sound"):
+                c.execute("INSERT INTO speech(item,status,seconds) VALUES(?,?,?)", (item, res["sound"], res["seconds"]))
             if rev is not None:
                 labels.store(c, item, res.get("labels") or [], res.get("place"), rev)
         c.execute("UPDATE seen SET status='indexed', reason=NULL, checked=unixepoch(), retry=0, item=? WHERE path=?", (item, path))
@@ -440,6 +443,7 @@ def report(c, phase, **more):
     d = dict(phase=phase, updated=now(), files=sum(counts.values()), **counts, bytes_left=left, db_bytes=DB.stat().st_size if DB.exists() else 0, **more)
     (STATE / "images-progress.tmp").write_text(json.dumps(d, indent=1) + "\n")
     (STATE / "images-progress.tmp").replace(STATE / "images-progress.json")
+    speech.progress(c)
     print(json.dumps(d), flush=True)
 
 
@@ -458,7 +462,10 @@ def work(c, src, model, budget=3 * 3600, tmp=None):
             with contextlib.closing(sqlite3.connect(DB_OF[0], timeout=20)) as mine:
                 if known(mine, sha):
                     return sha, None
-            return sha, analyse(f, row["path"].rsplit("/", 1)[-1], model)
+            res = analyse(f, row["path"].rsplit("/", 1)[-1], model)
+            if res["kind"] in ("audio", "video"):
+                res["sound"] = speech.keep(f, sha)          # heard later, without reading the file again
+            return sha, res
         finally:
             for x in tmp.glob(f.name + "*"):
                 x.unlink(missing_ok=True)
@@ -577,6 +584,17 @@ def better_labels(c, model, improve=True):
     labels.apply(c, model.finer)
 
 
+def listen(c, budget):
+    """Speech in its own process: its models come and go without touching this one's. True when nothing is left to hear."""
+    if not speech.waiting(c):
+        return True
+    if not speech.installed():
+        print("images: the [speech] extra is not installed; recordings wait to be heard", flush=True)
+        return True
+    subprocess.run([sys.executable, "-m", speech.__name__, "--budget", str(budget)], stdin=subprocess.DEVNULL, cwd=STATE)
+    return not speech.waiting(c)
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(prog="autograph run apple-icloud-drive images")
@@ -600,7 +618,7 @@ def main(argv=None):
         waiting = c.execute("SELECT 1 FROM seen WHERE status IN ('pending','retry') AND retry<=unixepoch() LIMIT 1").fetchone()
         last = c.execute("SELECT v FROM meta WHERE k='learned'").fetchone()
         improve = not last or last[0] < (dt.datetime.now() - dt.timedelta(days=1)).isoformat()
-        if not waiting and not improve:
+        if not waiting and not improve and not (speech.installed() and speech.waiting(c)):
             report(c, "caught_up")
             return
         report(c, "starting")
@@ -612,6 +630,10 @@ def main(argv=None):
             result = work(c, Source(a.source), model) if waiting else "caught_up"
             report(c, "improving labels")     # after reading files, so that a restart never holds the reading up
             better_labels(c, model, improve)
+            model = None                      # room for the speech models
+            report(c, "listening")
+            if not listen(c, 1800 if result != "caught_up" else 3 * 3600) and result == "caught_up":
+                result = "checkpoint"
         except SystemExit:
             report(c, "stopped")
             sys.stdout.flush()

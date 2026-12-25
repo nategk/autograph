@@ -60,6 +60,16 @@ def indexing(running=()):
         if d.get("now"):
             r["large_files_in_hand"] = d["now"]
         out[name] = r
+    try:
+        d = json.loads((Path(settings.SHARE) / "files/speech-progress.json").read_text())
+        if d.get("files"):
+            left = d["hours"] - d["hours_heard"]
+            out["speech"] = {"files": d["files"], "done": d["files"] - d["pending"], "percent": round(100 * (1 - d["pending"] / d["files"]), 1),
+                             "phase": d["phase"], "updated": d["updated"], "waiting_to_retry": 0, "running": d["phase"] == "listening" and UNITS["everything else"] in running,
+                             "hours_of_sound": d["hours"], "hours_heard": d["hours_heard"], "sound_mb": d["sound_mb"],
+                             **({"listening_hours_left_about": round(left / d["times_real_time"], 1)} if d.get("times_real_time") else {})}
+    except (OSError, ValueError, KeyError):
+        pass
     return out
 
 
@@ -92,7 +102,7 @@ def show(d):
     print(f"{m['time']}  load {m['load']}/{m['cores']}  {m.get('temperature_c', '?')} °C  {m.get('memory_free_mb', '?')} MB memory free  {m['disk_free_gb']} GB disk free")
     print("\nIndexing")
     for k, r in d["indexing"].items():
-        extra = "".join([f", {r['gb_left']} GB to read" if r.get("gb_left") else "", f", {r['files_per_hour']:,} files/h" if r.get("files_per_hour") else "",
+        extra = "".join([f", {r['hours_heard']} of {r['hours_of_sound']} h of sound heard so far" if "hours_of_sound" in r else "", f", {r['gb_left']} GB to read" if r.get("gb_left") else "", f", {r['files_per_hour']:,} files/h" if r.get("files_per_hour") else "",
                          f", about {r['hours_left_about']} h left" if r.get("hours_left_about") else "", f", {r['waiting_to_retry']} to retry" if r["waiting_to_retry"] else ""])
         print(f"  {k:16} {r['done']:>8,} of {r['files']:,} ({r['percent']}%)  {'running' if r['running'] else r['phase']}{extra}")
     print("\nServices")

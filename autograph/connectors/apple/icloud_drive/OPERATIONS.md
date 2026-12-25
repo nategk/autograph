@@ -42,7 +42,12 @@ designs by description; `files_find` groups by `tag`, `kind`, `folder` (sizes), 
 - **What is read:** photos and camera RAW, video frames, PDF pages, Photoshop, Illustrator, EPS, SVG, Sketch, Figma,
   Keynote/Pages/Numbers, InDesign, Flash, SketchUp, DWG, OmniGraffle, STL/OBJ, old Office files, code, web pages, saved
   mail, archives (names inside), audio tags. OCR reads screenshots, diagrams and scans in full. Unknown files get their type.
-- **What is not:** speech in audio and video; drawings in Flash files and in Sketch files from before 2017, beyond the
+- **Speech:** the sound of every recording is kept small (`<share>/files/sound`, about 11 MB an hour) when the file is read,
+  then transcribed on this machine in slices (`speech.py`): 30 minutes after every round of files, all the time once files are
+  done, shortest recordings first. English, 24 other European languages and, more slowly, about 70 more. The text has time marks.
+  Singing, crowds and distant voices come out rough. Needs the `[speech]` extra; the models (about 2.4 GB) are fetched once.
+  For a better model, raise `REV` in `speech.py`: kept sound is heard again without reading the files.
+- **What is not:** drawings in Flash files and in Sketch files from before 2017, beyond the
   pictures and words inside them; files inside archives beyond their names; encrypted files; `.git` and `node_modules`.
 - **Size limits:** none on the file. Text kept per file is capped (2 million characters, less for generated code, more
   for mail) and the item's `note` says so. Free disk space never drops below 15 GB.
@@ -61,7 +66,7 @@ designs by description; `files_find` groups by `tag`, `kind`, `folder` (sizes), 
 
 Nothing in the index depends on the machine: paths are relative to iCloud Drive and every store is a plain file.
 
-1. Install the framework with the `[icloud,images]` extras and the helper programs (Homebrew names:
+1. Install the framework with the `[icloud,images,speech]` extras and the helper programs (Homebrew names:
    `tesseract poppler ghostscript librsvg vips ffmpeg exiftool catdoc sevenzip zstd`).
 2. Stop the old workers, then copy `<share>/files`, `<share>/labels`, `<share>/models` and the catalog. Nothing is re-read.
 3. On a Mac, set `AUTOGRAPH_ICLOUD_SOURCE="$HOME/Library/Mobile Documents/com~apple~CloudDocs"` and give two jobs in
