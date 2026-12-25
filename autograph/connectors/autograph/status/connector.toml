@@ -1,0 +1,14 @@
+# Connector manifest: read by `autograph connectors`, `autograph run autograph-status` and the hub. Format: docs/adding-a-connector.md
+name = "autograph-status"
+title = "What is running now"
+type = "system"
+platform = "any"        # services need systemd; elsewhere only jobs and indexing progress are shown
+access = "read"
+status = "stable"
+brings_in = "Nothing: it reports on services, scheduled jobs and indexing progress on this machine"
+main = "status"         # also: autograph status
+tools = "tools"         # autograph_status
+requires = "Nothing beyond the framework."
+
+[scripts]
+status = "status"

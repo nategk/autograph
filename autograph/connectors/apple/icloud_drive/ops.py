@@ -28,6 +28,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import zipfile
 
 from autograph.core import settings
 from autograph.connectors.apple.icloud_drive.paths import MIRROR_PATH, ROOTS, TRASH, in_mirror, normalize, split, valid
@@ -291,6 +292,27 @@ def index_move(cat, txt, src, dst, is_dir, live=None):
                 txt.execute("UPDATE docs SET path=? WHERE path=?", (dst, src))
 
 
+def images_db():
+    return TEXT.parent / "images.db"
+
+
+def images_move(src, dst, copy=False):
+    """Carry what images.py knows along with a move or copy. Best effort: it finds anything missed by itself."""
+    if not images_db().exists():
+        return
+    try:
+        with contextlib.closing(sqlite3.connect(images_db(), timeout=30)) as c, c:
+            where, args = "path=? OR path LIKE ? ESCAPE '\\'", (src, _like(src))
+            if copy:
+                cols = [r[1] for r in c.execute("PRAGMA table_info(seen)") if r[1] != "path"]
+                c.execute(f"INSERT OR IGNORE INTO seen(path,{','.join(cols)}) SELECT ?||substr(path,?),{','.join(cols)} FROM seen WHERE {where}",
+                          (dst, len(src) + 1, *args))
+            else:
+                c.execute(f"UPDATE OR REPLACE seen SET path=?||substr(path,?) WHERE {where}", (dst, len(src) + 1, *args))
+    except sqlite3.Error:
+        pass
+
+
 def insert_row(cat, path, entry):
     root, top, parent = split(path)
     name = path.rsplit("/", 1)[-1]
@@ -386,9 +408,20 @@ def _do(it):
             shutil.copytree(on_mount(src), tmp)
         else:
             shutil.copy2(on_mount(src), tmp)
+        broken = [f for f in ([tmp] if tmp.is_file() else tmp.rglob("*")) if f.is_file() and _broken_package(f)]
+        if broken:
+            shutil.rmtree(tmp) if tmp.is_dir() else tmp.unlink()
+            raise RuntimeError("iCloud does not deliver document packages (Keynote, Pages...) intact, so a copy would not open. "
+                               "Move it, or duplicate it on a Mac: " + (broken[0].name if it["is_dir"] else src))
         os.rename(tmp, on_mount(dst))
     else:
         raise ValueError(it["op"])
+
+
+def _broken_package(f):
+    """A zip without its index: iCloud lists a package's size on disk but sends a zip of another length, padded or cut."""
+    with open(f, "rb") as h:
+        return h.read(4) == b"PK\3\4" and not zipfile.is_zipfile(f)
 
 
 def verify(items):
@@ -418,10 +451,12 @@ def _index_one(cat, txt, it):
     live = it.get("live")
     if it["op"] == "mv":
         index_move(cat, txt, it["src"], it["dst"], it["is_dir"], live)
+        images_move(it["src"], it["dst"])
     elif it["op"] == "trash":
         index_remove(cat, it["src"])
     elif it["op"] == "cp":
         index_copy(cat, txt, it["src"], it["dst"], it["is_dir"], live)
+        images_move(it["src"], it["dst"], copy=True)
     elif it["op"] in ("mkdir", "put"):
         with cat:
             insert_row(cat, it["dst"], live or {"IsDir": it["op"] == "mkdir", "Size": it["size"]})
@@ -705,8 +740,10 @@ def empty_trash(days=TRASH_DAYS, dry_run=False):
 # ---------- looking (index first) ----------
 
 def find(folder=None, ext=None, name=None, larger=None, smaller=None, older_days=None, newer_days=None,
-         dirs=False, limit=200, offset=0, group=None):
-    """Query the catalog (not live iCloud). group: None (rows) | 'parent' | 'ext' | 'year' | 'dupes'."""
+         dirs=False, limit=200, offset=0, group=None, tag=None):
+    """Query the catalog (not live iCloud). group: None (rows) | 'parent' | 'ext' | 'year' | 'dupes'
+    | 'folder' (size of everything beneath each folder) | 'tag' (what files show) | 'kind' | 'exact-dupes' (same contents)
+    | 'visual-dupes' (same picture, also resized or re-saved). tag: only files that show that."""
     where, args = ["NOT (root='Documents' AND top_level=?)"], [MIRROR_PATH.split("/", 1)[1]]
     if folder:
         f = normalize(folder)
@@ -729,9 +766,38 @@ def find(folder=None, ext=None, name=None, larger=None, smaller=None, older_days
         where.append("mod_time < datetime('now', ?)"); args.append(f"-{int(older_days)} day")
     if newer_days is not None:
         where.append("mod_time >= datetime('now', ?)"); args.append(f"-{int(newer_days)} day")
-    w = " AND ".join(where)
+    images = bool(tag) or group in ("tag", "kind", "visual-dupes", "exact-dupes")
+    if images and not images_db().exists():
+        raise ValueError("The image index has not been built yet.")
+    if tag:
+        where.append("path IN (SELECT s.path FROM img.seen s JOIN img.items i ON i.id=s.item WHERE i.tag=?)"); args.append(tag)
+    w, lead = " AND ".join(where), []
     with contextlib.closing(sqlite3.connect(CAT.as_uri() + "?mode=ro", uri=True, timeout=10)) as c:
-        if group == "parent":
+        if images:
+            c.execute("ATTACH DATABASE ? AS img", (images_db().as_uri() + "?mode=ro",))
+        joined = "JOIN img.seen s ON s.path=f.path JOIN img.items i ON i.id=s.item"
+        if group in ("tag", "kind"):
+            q = f"""SELECT i.{group} {group}, count(*) n, sum(f.size) bytes FROM (SELECT path, size FROM files WHERE {w}) f
+                    {joined} WHERE i.{group} IS NOT NULL GROUP BY 1 ORDER BY n DESC LIMIT ? OFFSET ?"""
+        elif group == "exact-dupes":         # the same contents, whatever the name; bytes = what the extra copies take up
+            q = f"""SELECT count(*) n, max(f.size) size, sum(f.size)-max(f.size) bytes, group_concat(f.path, ' | ') paths
+                    FROM (SELECT path, size FROM files WHERE {w} AND size>0) f {joined}
+                    GROUP BY s.item HAVING n>1 ORDER BY bytes DESC LIMIT ? OFFSET ?"""
+        elif group == "folder":              # everything beneath each folder one level down
+            base = normalize(folder) if folder else ""
+            cut = len(base) + 2 if base else 1
+            q = f"""SELECT parent||CASE WHEN one='' THEN '' ELSE one END folder, count(*) n, sum(size) bytes, max(mod_time) newest FROM (
+                    SELECT {"?" if base else "''"} parent, size, mod_time, CASE instr(substr(path,{cut}),'/') WHEN 0 THEN '(loose files)'
+                    ELSE substr(path,{cut},instr(substr(path,{cut}),'/')-1) END one FROM files WHERE {w})
+                    GROUP BY 1 ORDER BY bytes DESC LIMIT ? OFFSET ?"""
+            if base:
+                lead = [base + "/"]
+        elif group == "visual-dupes":        # same hash and same shape (width/height within 2%)
+            q = f"""SELECT i.dhash hash, count(*) n, sum(f.size) bytes, group_concat(f.path||' ('||i.width||'x'||i.height||')', ' | ') paths
+                    FROM (SELECT path, size FROM files WHERE {w}) f
+                    {joined} WHERE i.dhash IS NOT NULL AND i.height>0
+                    GROUP BY i.dhash, round(50.0*i.width/i.height) HAVING n>1 ORDER BY bytes DESC LIMIT ? OFFSET ?"""
+        elif group == "parent":
             q = f"SELECT parent, count(*) n, sum(size) bytes, max(mod_time) newest FROM files WHERE {w} GROUP BY parent ORDER BY n DESC LIMIT ? OFFSET ?"
         elif group == "ext":
             q = f"SELECT coalesce(extension,'(none)') ext, count(*) n, sum(size) bytes FROM files WHERE {w} GROUP BY 1 ORDER BY n DESC LIMIT ? OFFSET ?"
@@ -743,9 +809,22 @@ def find(folder=None, ext=None, name=None, larger=None, smaller=None, older_days
         else:
             q = f"SELECT path, size, mod_time, is_dir FROM files WHERE {w} ORDER BY path LIMIT ? OFFSET ?"
         c.row_factory = sqlite3.Row
-        rows = [dict(r) for r in c.execute(q, args + [int(limit), int(offset)])]
+        rows = [dict(r) for r in c.execute(q, lead + args + [int(limit), int(offset)])]
         total = c.execute(f"SELECT count(*), sum(size) FROM files WHERE {w}", args).fetchone()
     return dict(matches=total[0], bytes=total[1] or 0, rows=rows, offset=offset, more=total[0] > offset + len(rows) if not group else None)
+
+
+def find_images(query, folder=None, limit=20):
+    """Files by what they show. Runs in its own short process, so the hub never keeps the model in memory."""
+    if not images_db().exists():
+        raise ValueError("The image index has not been built yet.")
+    cmd = [sys.executable, "-m", "autograph", "run", "apple-icloud-drive", "images", "--search=" + query, "--limit", str(int(limit))]
+    if folder:
+        cmd += ["--folder=" + normalize(folder)]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    if p.returncode:
+        raise RuntimeError("image search failed: " + p.stderr.strip()[-200:])
+    return json.loads(p.stdout)
 
 
 def ls(path):

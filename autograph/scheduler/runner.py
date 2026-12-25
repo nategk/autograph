@@ -219,6 +219,15 @@ def write_note():
     if prev_body == body: return False
     open(NOTE + ".tmp", "w", encoding="utf-8").write(head + gen + body); os.replace(NOTE + ".tmp", NOTE); return True
 
+def as_data():
+    """The list as data, for `autograph status` and its chat tool."""
+    raw, jobs = load(); now = DT.now(); out = []
+    for j in jobs:
+        if not j["here"]: continue
+        t, status, detail = last_info(j); nxt = j["cron"].next_after(now) if j["cron"] and j["enabled"] else None
+        out.append(dict(job=j["name"], status=status if j["enabled"] else "paused", last=t and iso(t), next=nxt and iso(nxt), detail=detail,
+                        overdue=bool(j["enabled"] and stale(j, t, now))))
+    return out
 def cmd_list():
     raw, jobs = load(); now = DT.now()
     for j in jobs:
@@ -245,7 +254,7 @@ def main(argv):
     if c == "check":
         raw, jobs = load(); errs = validate(jobs)
         print("OK: %d jobs, %d on this machine (%s)" % (len(jobs), sum(j["here"] for j in jobs), settings.HOST) if not errs else "\n".join(errs)); return 1 if errs else 0
-    if c == "list": cmd_list(); return 0
+    if c == "list": print(json.dumps(as_data())) if "--json" in argv else cmd_list(); return 0
     if c == "sources": print("note updated" if write_note() else "note unchanged"); return 0
     print(__doc__); return 1
 if __name__ == "__main__": sys.exit(main(sys.argv[1:]))

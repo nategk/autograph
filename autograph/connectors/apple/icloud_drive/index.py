@@ -131,7 +131,6 @@ def fetch(row,src,tmp=STATE):
     if any(x in ('','.','..') for x in path.split('/')) or path.startswith(MIRROR_PATH+'/'):
         raise Skip('invalid-path')
     size=row['size']
-    if size>512*M: raise Skip('size-limit')
     if not row['modified']: raise Skip('missing-mtime')
     digest=hashlib.sha256()
     file=tempfile.TemporaryFile(dir=tmp)
@@ -190,7 +189,7 @@ def save(c,row,f,digest,tmp=STATE):
             total=0
             for text in chunks(extract(f,row['ext'],tmp),vault_filter):
                 if not text.strip(): continue
-                if total+len(text)>128*M: raise Skip('text-limit')
+                if total+len(text)>128*M: break      # the beginning of a giant file is kept rather than nothing
                 c.execute('INSERT INTO parts(body,pos,text) VALUES(?,?,?)',(bid,total,text))
                 total+=len(text)
             c.execute('UPDATE bodies SET chars=? WHERE id=?',(total,bid))

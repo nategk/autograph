@@ -8,13 +8,13 @@ import time
 
 from .location import parse
 
-RCLONE_SERVE = ["--read-only", "--vfs-cache-mode", "off", "--dir-cache-time", "1s", "--buffer-size", "128k",
+RCLONE_SERVE = ["--read-only", "--vfs-cache-mode", "off", "--buffer-size", "128k",
                 "--vfs-read-chunk-size", "8M", "--vfs-read-chunk-size-limit", "32M", "--vfs-read-chunk-streams", "0",
                 "--retries", "2", "--low-level-retries", "3", "--timeout", "75s", "--log-level", "ERROR"]
 
 
 @contextlib.contextmanager
-def serve(location, socket_path):
+def serve(location, socket_path, dir_cache="1s"):
     loc = parse(location) if isinstance(location, str) else location
     if loc.kind == "local":
         yield loc.path
@@ -24,7 +24,7 @@ def serve(location, socket_path):
     os.makedirs(os.path.dirname(socket_path), mode=0o700, exist_ok=True)
     if os.path.exists(socket_path):
         os.remove(socket_path)
-    p = subprocess.Popen(["rclone", "serve", "http", loc.rclone, "--addr", "unix://" + socket_path, *RCLONE_SERVE],
+    p = subprocess.Popen(["rclone", "serve", "http", loc.rclone, "--addr", "unix://" + socket_path, *RCLONE_SERVE, "--dir-cache-time", dir_cache],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     try:
         for _ in range(300):
@@ -47,7 +47,7 @@ def serve(location, socket_path):
             os.remove(socket_path)
 
 
-def run(location, argv, socket_path):
+def run(location, argv, socket_path, dir_cache="1s"):
     """Run ARGV with every "{}" replaced by the served source. Returns its exit code."""
-    with serve(location, socket_path) as source:
+    with serve(location, socket_path, dir_cache) as source:
         return subprocess.run([source if a == "{}" else a for a in argv]).returncode

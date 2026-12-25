@@ -83,7 +83,9 @@ def rtf(f):
         elif esc=='*' or word in IGNORE: hidden=True
         elif hidden: continue
         elif word=='bin': raise ValueError('rtf-binary')
-        elif word=='ansicpg' and num.isdigit(): enc=codecs.lookup('cp'+num).name
+        elif word=='ansicpg' and num.isdigit():
+            try: enc=codecs.lookup({'10000':'mac_roman','0':'cp1252'}.get(num,'cp'+num)).name
+            except LookupError: enc='cp1252'
         elif word=='uc': uc=max(0,int(num))
         elif word=='u':
             yield chr(int(num)&65535)

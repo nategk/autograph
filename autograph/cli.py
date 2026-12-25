@@ -2,6 +2,7 @@
 
   autograph connectors [--check]           list connectors by type, with the platform they need and their access label
   autograph run CONNECTOR [SCRIPT] [ARGS...]  run a connector (its main module, or a named script from its connector.toml)
+  autograph status [--watch] [--json]      what is running now: services, indexing progress, jobs that need attention
   autograph jobs tick|list|run|check|sources   the scheduler (cron or launchd calls `autograph jobs tick` once a minute)
   autograph vault scrub|status|triage|...  the vault filter
   autograph index                          rebuild every folder's _index.md
@@ -113,7 +114,8 @@ def main(argv=None):
         from autograph import __version__; print(__version__); return 0
     c, rest = argv[0], argv[1:]
     simple = {"jobs": "autograph.scheduler.runner", "vault": "autograph.core.vault", "index": "autograph.core.indexes",
-              "files": "autograph.connectors.apple.icloud_drive.files_cli"}
+              "files": "autograph.connectors.apple.icloud_drive.files_cli",
+              "status": "autograph.connectors.autograph.status.status"}
     if c in simple:
         return _module(simple[c], rest, prog=f"autograph {c}")
     if c == "transfer":

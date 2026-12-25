@@ -1,0 +1,33 @@
+# Long-running, low-priority index of what every iCloud Drive file shows and says (systemd user unit; see images.py).
+# Install: cp to ~/.config/systemd/user/ && systemctl --user enable --now autograph-icloud-images
+# Needs: the [images] extra, the SigLIP model folder, and tesseract-ocr, poppler-utils, ghostscript, librsvg2-bin,
+# libvips-tools, ffmpeg, libimage-exiftool-perl, catdoc, 7zip, zstd. CPUQuota=200% is half of a four-core board.
+[Unit]
+Description=Autograph iCloud Drive picture, video, design and code index
+After=network-online.target
+StartLimitIntervalSec=3600
+StartLimitBurst=12
+
+[Service]
+Type=exec
+EnvironmentFile=-%h/.config/autograph/env
+ExecStart=%h/.venvs/autograph/bin/autograph transfer serve @icloud-drive --socket %h/.local/share/autograph/transfer/images.sock --dir-cache 10m -- %h/.venvs/autograph/bin/autograph run apple-icloud-drive images --source {}
+Restart=on-failure
+RestartSec=60
+TimeoutStopSec=30
+KillMode=control-group
+OOMPolicy=continue
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=200%
+MemoryHigh=2600M
+MemoryMax=3072M
+MemorySwapMax=0
+LimitCORE=0
+TasksMax=200
+NoNewPrivileges=yes
+UMask=0077
+Environment=MALLOC_ARENA_MAX=2 GOMAXPROCS=2 GOMEMLIMIT=256MiB AUTOGRAPH_IMAGE_THREADS=2
+
+[Install]
+WantedBy=default.target
