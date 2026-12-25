@@ -3,13 +3,13 @@ name = "apple-icloud-drive"
 title = "Apple iCloud Drive"
 type = "files"          # what kind of data: groups connectors in `autograph connectors`
 platform = "any"          # what the code needs: any | macos
-access = "read"   # read: never changes the source
+access = "read-write"   # the index only reads; `autograph files` and the files_* write tools organise the drive (see ops.py)
 status = "needs-external"          # stable | needs-external | planned
-brings_in = "Document text index and folder finding aids"
+brings_in = "Document text index, folder finding aids, and file organising (move, rename, copy, trash, undo)"
 writes = ["files/"]   # what it owns in the data folder
 main = "index"          # module run by `autograph run apple-icloud-drive`
 tools = "tools"          # module with TOOLS and HANDLERS, served by the hub (autograph/core/mcp.py)
-requires = "The iCloud Drive catalog database (AUTOGRAPH_ICLOUD_DB), built by a crawler that is not part of this repo yet; the documents as a local folder, or served by `autograph transfer serve` (see index.py)."
+requires = "The iCloud Drive catalog database (AUTOGRAPH_ICLOUD_DB, paths relative to the drive root), built by a crawler that is not part of this repo yet; the documents as a local folder, or served by `autograph transfer serve` (see index.py); for organising, the drive as a local folder (AUTOGRAPH_ICLOUD_MOUNT) and optionally a location for live checks (AUTOGRAPH_ICLOUD_LIVE)."
 
 [scripts]   # autograph run apple-icloud-drive <script> [args]
 index = "index"

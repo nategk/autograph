@@ -10,7 +10,7 @@ rclone remote). The indexer never writes to the source and downloads into unname
   separate crawler that is not part of this repository yet.
 - `<share>/files/progress.json` holds recent counters. The `files_status` tool queries live counts.
 - The hub serves `files_search`, `files_read` and `files_status` as read-only tools. They open local databases
-  read-only and never fetch live data. Keep the database folder outside git and the mirror.
+  read-only and never fetch live data. The organising tools are described below. Keep the database folder outside git and the mirror.
 - Supported text sources include PDFs with embedded text, DOCX, PPTX, XLSX, CSV, Markdown, TXT and basic RTF. Scans,
   images, legacy Office and iWork files remain searchable by path. No OCR. The mirror folder
   (`AUTOGRAPH_ICLOUD_FOLDER`) is excluded. Extracted text passes through the vault detector with local masking.
@@ -32,3 +32,28 @@ Check status
 
 Pause it with `systemctl --user disable --now autograph-icloud-index.service`, and disable its job in
 `_meta/jobs.toml` if you have one. Do not copy a live SQLite database without its WAL; use SQLite backup.
+
+## Organising files (`autograph files`, files_* write tools)
+
+Catalog paths are relative to the iCloud Drive root and start with a root folder: `Documents/`, `Desktop/`, `Downloads/`
+or `Shortcuts/` (`AUTOGRAPH_ICLOUD_ROOTS`). A path without one means Documents, so older Documents-relative paths work.
+
+- **Look in the index first:** `autograph files find --in Downloads --ext pdf --older 90 --group parent` (or `files_find`)
+  queries the catalog. There are no iCloud calls and only summaries come back. `files ls` and `files stat` are live.
+- **Change:** `mv`, `rename`, `cp`, `mkdir`, `put`, `trash`, or `apply PLAN.jsonl` for bulk work (one
+  `{"op","from","to"}` per line, made by a script after you agree a scheme). Every run is one batch with an id, used by
+  `files undo` and `files resume`. Add `--dry-run` to see what would happen first.
+- **Rules:** nothing is overwritten (`--on-conflict rename` gives `name (2)` instead). `Documents/<mirror>` is off
+  limits. Paths outside the roots cannot be named. There is no delete: `trash` moves items to `.Trash (Autograph)/<date>/`
+  at the drive root, and `files empty-trash` (a daily job) purges day folders older than 30 days.
+- **How:** changes go through the mount (`AUTOGRAPH_ICLOUD_MOUNT`); on an rclone mount a rename is one server-side
+  call. Each batch is then checked folder by folder on the live drive with `autograph transfer ls` on
+  `AUTOGRAPH_ICLOUD_LIVE` (e.g. `@icloud-drive`). A refused login stops the batch; `files resume BATCH` finishes it.
+- **Index:** each success updates the catalog and the text index in place (moved text keeps its extraction), then
+  runs `AUTOGRAPH_ICLOUD_INDEX_HOOK` in the background (e.g. to regenerate a summary). If the catalog is busy, the change
+  still happens and is logged; the result lists it under `index_behind` and the next refresh catches up. Crawlers
+  that write the catalog should commit often so these updates rarely wait.
+- **Chat:** calls touching more than 20 items return a preview; `files_apply` runs it. Bigger reorganisations belong
+  in Claude Code with `autograph files`.
+- **Log:** `<share>/files/ops.db`. `autograph files history` lists batches; `files doctor` checks the mount, the
+  catalog, the login, and a write, check and undo in `Documents/_autograph-test/`.
