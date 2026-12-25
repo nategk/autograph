@@ -591,7 +591,10 @@ def listen(c, budget):
     if not speech.installed():
         print("images: the [speech] extra is not installed; recordings wait to be heard", flush=True)
         return True
-    subprocess.run([sys.executable, "-m", speech.__name__, "--budget", str(budget)], stdin=subprocess.DEVNULL, cwd=STATE)
+    try:                           # it stops by itself at the next save; whatever goes wrong there, files go on being read
+        subprocess.run([sys.executable, "-m", speech.__name__, "--budget", str(budget)], stdin=subprocess.DEVNULL, cwd=STATE, timeout=budget + 1200)
+    except subprocess.TimeoutExpired:
+        print("images: speech took too long and was stopped; it carries on from its bookmark next time", flush=True)
     return not speech.waiting(c)
 
 

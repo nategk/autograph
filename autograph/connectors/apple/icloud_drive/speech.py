@@ -14,7 +14,9 @@ Needs the [speech] extra and ffmpeg. For a better model: change MODELS or engine
 from autograph.core import settings, vault
 import argparse
 import contextlib
+import ctypes
 import fcntl
+import gc
 import hashlib
 import importlib.util
 import json
@@ -40,6 +42,7 @@ RATE = 16000
 BLOCK = 300                 # seconds of sound between saves
 PARAGRAPH = 30              # seconds between time marks
 LONGEST = 18                # seconds of speech in one piece: these models lose words on long clips
+LIMIT = 28                  # never more than this: Whisper drops what comes after 30 seconds
 SCHEMA = """CREATE TABLE IF NOT EXISTS speech(item INTEGER PRIMARY KEY REFERENCES items ON DELETE CASCADE, status TEXT NOT NULL,
  seconds REAL, heard REAL NOT NULL DEFAULT 0, begins INTEGER, languages TEXT, words INTEGER NOT NULL DEFAULT 0,
  attempts INTEGER NOT NULL DEFAULT 0, reason TEXT, rev INTEGER NOT NULL DEFAULT 0);
@@ -58,6 +61,7 @@ MODELS = {   # name: (file in the release, SHA-256, what is kept of it)
 }
 EUROPEAN = set("bg hr cs da nl en et fi fr de el hu it lv lt mt pl pt ro sk sl es sv ru uk".split())
 WIDE = set("zh yue ja ko ar hi ur bn ta te th vi id ms tl he tr fa".split())       # believed even when only some pieces are in it
+ODD = set("nn haw cy la jw mi sa br oc yo sn ln tt bo ht fo lb".split())                  # what noise and music are usually taken for
 
 
 def installed():
@@ -102,14 +106,16 @@ def model(name):
 
 
 class Ears:
-    """Voice detection, language and transcription; one large model in memory at a time."""
+    """Voice detection, language and transcription; one large model in memory at a time (the largest takes about 2 GB)."""
 
     def __init__(self, threads=THREADS):
         import numpy
         import sherpa_onnx
         self.np, self.so, self.threads = numpy, sherpa_onnx, threads
-        self.name = self.big = None
-        d = model("language")
+        self.name = self.big = self.lid = None
+
+    def recognise(self):
+        d, sherpa_onnx, threads = model("language"), self.so, self.threads
         self.lid = sherpa_onnx.SpokenLanguageIdentification(sherpa_onnx.SpokenLanguageIdentificationConfig(
             whisper=sherpa_onnx.SpokenLanguageIdentificationWhisperConfig(encoder=str(d / "tiny-encoder.int8.onnx"),
                                                                           decoder=str(d / "tiny-decoder.int8.onnx")), num_threads=threads))
@@ -125,14 +131,26 @@ class Ears:
         return self.so.VoiceActivityDetector(c, buffer_size_in_seconds=90)
 
     def language(self, x):
+        if self.lid is None:
+            if self.name == "world":
+                self.drop()
+            self.recognise()
         s = self.lid.create_stream()
         s.accept_waveform(RATE, x[:28 * RATE])
         return self.lid.compute(s)
 
+    def drop(self):
+        self.big = self.name = None
+        gc.collect()
+        with contextlib.suppress(OSError, AttributeError):          # give it back to the system (Linux keeps it otherwise)
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+
     def load(self, name):
         if name == self.name:
             return
-        self.big = self.name = None               # the old one leaves memory first
+        if name == "world":
+            self.lid = None
+        self.drop()                               # the old one leaves memory first
         d, rec = model(name), self.so.OfflineRecognizer
         if name == "world":
             self.big = rec.from_whisper(encoder=str(d / "turbo-encoder.int8.onnx"), decoder=str(d / "turbo-decoder.int8.onnx"),
@@ -157,7 +175,7 @@ def engine(langs):
     langs = set(langs)
     if langs == {"en"}:
         return "english"
-    if len(langs) == 1 and not langs <= EUROPEAN:
+    if len(langs) == 1 and not langs <= EUROPEAN | ODD:
         return "world"
     return "european"                    # also when the two disagree: noise is often taken for a rare language
 
@@ -234,7 +252,7 @@ def pieces(file, start, ears):
                 at, s = start + f.start / RATE, np.array(f.samples, dtype="float32")
                 vad.pop()
                 told = at + len(s) / RATE
-                yield at, s
+                yield from cut(at, s, np)
             if not b:
                 break
             here = start + fed / RATE
@@ -244,6 +262,18 @@ def pieces(file, start, ears):
     finally:
         p.kill()
         p.wait()
+
+
+def cut(at, x, np):
+    """A piece that is still too long, cut where it is quietest."""
+    while len(x) > LIMIT * RATE:
+        step = RATE // 10
+        tail = x[LONGEST * RATE:LIMIT * RATE]
+        loud = np.abs(tail[:len(tail) // step * step]).reshape(-1, step).mean(axis=1)
+        n = LONGEST * RATE + int(loud.argmin()) * step + step // 2
+        yield at, x[:n]
+        at, x = at + n / RATE, x[n:]
+    yield at, x
 
 
 def packed(block, longest):

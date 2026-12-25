@@ -41,8 +41,8 @@ def text(c, item): return ''.join(r[0] for r in c.execute('SELECT text FROM word
 
 
 def test_which_model():
-    assert [S.engine(x) for x in (['en', 'en'], ['es', 'es'], ['en', 'it'], ['ja', 'ja'], ['ja', 'en'], ['haw', 'cy'])] == \
-        ['english', 'european', 'european', 'world', 'european', 'european']
+    assert [S.engine(x) for x in (['en', 'en'], ['es', 'es'], ['en', 'it'], ['ja', 'ja'], ['ja', 'en'], ['haw', 'cy'], ['nn', 'nn'])] == \
+        ['english', 'european', 'european', 'world', 'european', 'european', 'european']
 
 
 def test_a_stop_loses_nothing_and_repeats_nothing(db, monkeypatch):
@@ -77,6 +77,11 @@ def test_bad_recordings_do_not_block_others(db, monkeypatch):
 def test_short_pieces_are_joined_for_whisper():
     e = Ears('ja'); said, langs = S.transcribe([(i * 5, np.ones(4 * S.RATE, 'float32')) for i in range(12)], e)
     assert e.name == 'world' and e.heard == [24 * S.RATE, 24 * S.RATE] and [a for a, _ in said] == [0, 30]
+
+
+def test_long_pieces_are_cut_at_a_pause():
+    x = np.ones(60 * S.RATE, 'float32'); x[22 * S.RATE:23 * S.RATE] = 0
+    out = list(S.cut(100, x, np)); assert 122 < out[1][0] < 123 and sum(len(p) for _, p in out) == len(x) and max(len(p) for _, p in out) <= S.LIMIT * S.RATE
 
 
 def test_two_languages_in_one_stretch():
