@@ -66,7 +66,7 @@ can also add, update, move or send, always through checked writes. No connector 
 
 | Type | Connector | Platform | Access | Brings in |
 |---|---|---|---|---|
-| calendar | `google-calendar` | any | read | Next 60 days and recurring events |
+| calendar | `google-calendar` | any | read-write | Next 60 days and recurring events; live reads, checked adds and updates on one calendar; calendar tools |
 | chats | `claude-code` | any | read-write | Memory and transcripts; files new memory notes into topic folders |
 | chats | `claude-exports`, `claude-duet-exports`, `chatgpt-exports` | any | read | Chat export files |
 | contacts | `google-contacts` | any | read-write | Contacts mirror; checked adds and updates; contact tools |

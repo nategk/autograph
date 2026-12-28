@@ -8,7 +8,7 @@ import os, json, time, re, urllib.request, urllib.parse, urllib.error
 CONF = os.environ.get("GOOGLE_CONF", os.path.join(settings.CONFIG, "google"))
 FAKE = os.environ.get("GOOGLE_FAKE_DIR")
 SCOPE = {"gmail": "https://www.googleapis.com/auth/gmail.modify", "contacts": "https://www.googleapis.com/auth/contacts",
-         "calendar": "https://www.googleapis.com/auth/calendar.readonly"}
+         "calendar": "https://www.googleapis.com/auth/calendar.readonly", "calendar-write": "https://www.googleapis.com/auth/calendar.events"}
 
 class NotReady(Exception):
     """Google sign-in missing, or this scope was not granted: callers exit quietly (code 0) so a scheduled job just waits."""
@@ -19,7 +19,8 @@ def granted():
     try: return set(json.load(open(_tok())).get("scope", "").split())
     except Exception: return set()
 def require(name):
-    ok = SCOPE[name] in granted() or (name == "contacts" and "https://www.googleapis.com/auth/contacts.readonly" in granted())     # read-only grant is enough to read
+    g = granted()
+    ok = SCOPE[name] in g or (name == "contacts" and "https://www.googleapis.com/auth/contacts.readonly" in g) or (name == "calendar" and SCOPE["calendar-write"] in g)     # read-only grant is enough to read; the write grant also reads
     if not ok: raise NotReady(f"Google sign-in with {name} access has not been done yet (put client_secret.json and token.json in ~/.config/autograph/google; see docs/configuration.md)")
 
 def _save(t):
@@ -65,7 +66,7 @@ def pages(url, params, key):
 pages.sync_token = None
 
 def request(method, url, body=None, params=None, retry=False):
-    """POST/PATCH JSON (only the contacts write path uses this). Not retried on 5xx unless retry=True, so a create is never duplicated."""
+    """POST/PATCH JSON (the contacts and calendar write paths use this). Not retried on 5xx unless retry=True, so a create is never duplicated."""
     if FAKE:
         os.makedirs(FAKE, exist_ok=True)
         with open(os.path.join(FAKE, "_writes.jsonl"), "a") as f: f.write(json.dumps({"method": method, "url": url, "params": params, "body": body}) + "\n")

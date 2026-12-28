@@ -2,8 +2,9 @@
 """Google Calendar -> calendar/upcoming.md + calendar/recurring.md through the READ-ONLY Calendar API (one Google sign-in shared with Gmail and Contacts).
 Same notes as the older iCal-URL mirror (ics.py): only title, time and location are kept (no descriptions, attendees or meeting links).
 Falls back to the iCal-URL mirror if only ~/.config/autograph/gcal-ics-urls exists; does nothing (exit 0) until one of the two is set up.
-Calendars: every calendar you have selected in Google Calendar, except holidays and contact birthdays; override with ~/.config/autograph/gcal-api.json
-{"include": ["calendar id", ...], "exclude": ["calendar id", ...]}. Creating or changing events stays with the Google Calendar connectors in the apps."""
+Calendars: only AUTOGRAPH_GCAL_ID when it is set (the one calendar the calendar_* tools read and write, see cal.py); otherwise every
+calendar you have selected in Google Calendar, except holidays and contact birthdays. ~/.config/autograph/gcal-api.json
+{"include": ["calendar id", ...], "exclude": ["calendar id", ...]} overrides both. Creating or changing events: the calendar_add / calendar_update tools."""
 from autograph.core import settings
 import os, sys, re, json, datetime, zoneinfo, urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = settings.ROOT
@@ -28,7 +29,7 @@ def main():
         if os.path.exists(ICS_CFG):
             import runpy; runpy.run_module(__package__ + ".ics", run_name="__main__"); return 0
         print("calendar: waiting -", e); return 0
-    cfg = json.load(open(CFG)) if os.path.exists(CFG) else {}
+    cfg = json.load(open(CFG)) if os.path.exists(CFG) else {"include": [os.environ["AUTOGRAPH_GCAL_ID"]]} if os.environ.get("AUTOGRAPH_GCAL_ID") else {}
     now = datetime.datetime.now(TZ); start = now.replace(hour=0, minute=0, second=0, microsecond=0); end = start + datetime.timedelta(days=DAYS); today = now.date().isoformat()
     cals = [c for c in G.pages(f"{API}/users/me/calendarList", {"minAccessRole": "reader", "maxResults": 250}, "items") if not skip_calendar(c, cfg)]
     events, series = [], {}
@@ -56,7 +57,7 @@ def main():
         old = open(dest, encoding="utf-8").read() if os.path.exists(dest) else ""
         if re.sub(r"(?m)^updated:.*\n", "", old) != re.sub(r"(?m)^updated:.*\n", "", new): open(dest, "w", encoding="utf-8").write(new)
     write("upcoming.md", "Upcoming calendar (next 60 days)", f"Google Calendar events for the next {DAYS} days ({len(events)} events), refreshed every 30 minutes. Times are in {settings.TZ}.",
-          "_Read-only mirror. Create or change events in Google Calendar. Refreshed every 30 minutes. Calendars: " + ", ".join(sorted({(c.get('summaryOverride') or c.get('summary') or c['id']) for c in cals})) + "._\n\n" + body)
+          "_Mirror of the live calendar: change events with calendar_add / calendar_update (or in Google Calendar). Refreshed every 30 minutes. Calendars: " + ", ".join(sorted({(c.get('summaryOverride') or c.get('summary') or c['id']) for c in cals})) + "._\n\n" + body)
     rec = "\n".join(f"- {t} [{c}] — `{r}`" for r, t, c in sorted(series.values(), key=lambda x: x[1].lower())) or "(none)"
     write("recurring.md", "Recurring calendar events", f"Recurring Google Calendar series ({len(series)}) with their repeat rules.", "Repeat rules are iCalendar RRULEs (FREQ=WEEKLY;BYDAY=MO means every Monday).\n\n" + rec)
     print(f"calendar: {len(events)} events next {DAYS} days from {len(cals)} calendars, {len(series)} recurring series")

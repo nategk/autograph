@@ -93,6 +93,8 @@ are set up with rclone and ssh as usual; Autograph only names them.
 | `AUTOGRAPH_CHROMIUM` | google-maps: Chromium binary for Playwright |
 | `AUTOGRAPH_CC_FOLDERS` | claude-code: optional JSON map of memory names to folders (default `_meta/claude-memory-folders.json`) |
 | `AUTOGRAPH_CAL_OUT` | google-calendar: output folder |
+| `AUTOGRAPH_GCAL_ID` | google-calendar: the ONE calendar the calendar tools read and write, and the mirror copies (its id, usually the account email; default `primary` for the tools, every selected calendar for the mirror) |
+| `AUTOGRAPH_CAL_STATE` | google-calendar: write log folder (default `<state>/calendar`) |
 | `GOOGLE_CONF` | Google connectors: OAuth client and token folder (default `<config>/google`) |
 | `SPOTIFY_CONFIG_DIR` | spotify: client and token folder (default `<config>/spotify`) |
 | `GCAL_ICS_URLS` | google-calendar: file of private iCal URLs (default `<config>/gcal-ics-urls`) |
