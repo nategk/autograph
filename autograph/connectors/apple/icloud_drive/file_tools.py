@@ -3,7 +3,12 @@ rules, the undo history and the index updates are identical. Looking uses the in
 live iCloud. Calls that would change more than ops.CHAT_LIMIT items return a preview; files_apply runs it.
 Bigger reorganisations are meant for Claude Code on the Pi with `autograph files`."""
 import base64
+import hashlib
+import json
 import os
+import re
+import shutil
+import time
 from pathlib import Path
 
 from autograph.core import settings
@@ -17,6 +22,11 @@ ITEMS = {"type": "array", "maxItems": 200, "items": {"type": "object", "properti
     "from": {"type": "string"}, "to": {"type": "string", "description": "Destination. Ending in / (or an existing folder) means into that folder."},
     "on_conflict": {"type": "string", "enum": ["refuse", "rename"]}}, "required": ["from", "to"]}}
 PATHS = {"type": "array", "maxItems": 200, "items": {"type": "string"}}
+
+MAX_BYTES = 20 * 1024 * 1024
+MAX_CHUNKS = 10000
+UPLOAD_TTL_HOURS = 24
+UPLOAD_ID = re.compile(r"u\d{8}-\d{6}-[0-9a-f]{16}")
 
 READ_ONLY = {"files_find", "files_list", "files_stat", "files_history", "files_images"}
 TOOLS = [
@@ -58,6 +68,25 @@ TOOLS = [
          {"path": {"type": "string"}, "text": {"type": "string"}, "base64": {"type": "string"},
           "from_note": {"type": "string", "description": "Autograph note path, e.g. projects/plan.md"},
           "on_conflict": {"type": "string", "enum": ["refuse", "rename"]}}, ("path",), read_only=False),
+    tool("files_upload_start", "Start a chunked upload",
+         "Begin saving a binary file too big for one files_write call: send it in pieces with files_upload_chunk, then "
+         "files_upload_finish. Same rules as files_write (new files only unless on_conflict=rename, up to about 20 MB, text "
+         "passes the vault filter). Give size and sha256 (hex, of the whole decoded file) when you know them; finish checks them. "
+         f"Unfinished uploads are dropped after {UPLOAD_TTL_HOURS} hours." + WHERE,
+         {"path": {"type": "string"}, "size": {"type": "integer", "minimum": 1, "description": "Total bytes of the decoded file"},
+          "sha256": {"type": "string", "description": "Hex SHA-256 of the whole decoded file"},
+          "total_chunks": {"type": "integer", "minimum": 1, "maximum": MAX_CHUNKS},
+          "on_conflict": {"type": "string", "enum": ["refuse", "rename"]}}, ("path",), read_only=False),
+    tool("files_upload_chunk", "Send one piece of an upload",
+         "Send piece number index (0, 1, 2...) of an upload as base64 (cut the file's bytes into pieces and encode each one; "
+         "about 30 KB of base64 per call works well). Pieces can come in any order; resending an index replaces it.",
+         {"upload_id": {"type": "string"}, "index": {"type": "integer", "minimum": 0, "maximum": MAX_CHUNKS - 1},
+          "base64": {"type": "string"}}, ("upload_id", "index", "base64"), read_only=False),
+    tool("files_upload_finish", "Finish an upload",
+         "Join the pieces 0..n-1 in order, check size and sha256 if given at start, and save the file to iCloud Drive. If a "
+         "piece is missing or a check fails nothing is saved and the pieces are kept, so resend and finish again. cancel=true "
+         "drops the upload instead.",
+         {"upload_id": {"type": "string"}, "cancel": {"type": "boolean"}}, ("upload_id",), read_only=False),
     tool("files_trash", "Move to trash",
          "Move files or folders to the Autograph trash in iCloud Drive (kept 30 days, files_undo brings them back). "
          "There is no permanent delete." + WHERE, {"paths": PATHS}, ("paths",), read_only=False),
@@ -107,9 +136,105 @@ def write(a):
         if root not in note.parents or not note.is_file() or note.suffix != ".md":
             raise ValueError("Unknown note: use a note path like projects/plan.md")
         data = note.read_bytes()
-    if len(data) > 20 * 1024 * 1024:
+    if len(data) > MAX_BYTES:
         raise ValueError("Too large for a chat call (20 MB); use autograph files put on the Pi.")
     return ops.put(a["path"], data, CALLER, a.get("on_conflict", "refuse"))
+
+
+# chunked uploads: pieces wait on the Pi's disk (not in memory) under STATE/uploads/<id>/, one file per index
+def _uploads():
+    d = ops.STATE / "uploads"
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return d
+
+
+def _upload(uid):
+    if not isinstance(uid, str) or not UPLOAD_ID.fullmatch(uid) or not (_uploads() / uid / "upload.json").is_file():
+        raise ValueError(f"Unknown upload {uid!r} (finished, cancelled, or older than {UPLOAD_TTL_HOURS} hours): start again")
+    d = _uploads() / uid
+    return d, json.loads((d / "upload.json").read_text())
+
+
+def _expire_uploads():
+    cutoff = time.time() - UPLOAD_TTL_HOURS * 3600
+    for d in _uploads().iterdir():
+        try:
+            if d.is_dir() and d.stat().st_mtime < cutoff:
+                shutil.rmtree(d)
+        except OSError:
+            pass
+
+
+def upload_start(a):
+    dst = ops.check_path(a["path"], "path")                 # same root / mirror rules as files_write, checked up front
+    on_conflict = a.get("on_conflict", "refuse")
+    if on_conflict not in ("refuse", "rename"):
+        raise ValueError("on_conflict must be refuse or rename")
+    if on_conflict == "refuse" and os.path.lexists(ops.on_mount(dst)):
+        raise FileExistsError(f"{dst} exists (nothing is overwritten; use on_conflict=rename)")
+    size, digest = a.get("size"), a.get("sha256")
+    if size is not None and not 0 < int(size) <= MAX_BYTES:
+        raise ValueError("Too large for a chat upload (20 MB); use autograph files put on the Pi.")
+    if digest is not None:
+        digest = digest.strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("sha256 must be 64 hex characters")
+    _expire_uploads()
+    uid = "u" + ops.new_id("u")[1:16] + "-" + os.urandom(8).hex()
+    d = _uploads() / uid
+    d.mkdir(mode=0o700)
+    meta = dict(path=dst, on_conflict=on_conflict, size=size, sha256=digest, total_chunks=a.get("total_chunks"), started=time.time())
+    (d / "upload.json").write_text(json.dumps(meta))
+    return dict(upload_id=uid, path=dst, next="Send pieces with files_upload_chunk(upload_id, index, base64) from index 0, "
+                "then files_upload_finish(upload_id).")
+
+
+def _received(d):
+    return {int(f.name): f.stat().st_size for f in d.iterdir() if f.name.isdigit()}
+
+
+def upload_chunk(a):
+    d, meta = _upload(a["upload_id"])
+    i = int(a["index"])
+    if meta.get("total_chunks") and i >= meta["total_chunks"]:
+        raise ValueError(f"index {i} is past total_chunks={meta['total_chunks']} (indexes start at 0)")
+    data = base64.b64decode(a["base64"], validate=True)
+    if not data:
+        raise ValueError("Empty piece")
+    got = _received(d)
+    if sum(got.values()) - got.get(i, 0) + len(data) > MAX_BYTES:
+        raise ValueError("The pieces add up to more than 20 MB; use autograph files put on the Pi.")
+    tmp = d / f".{i}.part"
+    tmp.write_bytes(data)
+    os.replace(tmp, d / str(i))
+    os.utime(d)                                             # keeps an active upload from expiring
+    got[i] = len(data)
+    return dict(upload_id=a["upload_id"], index=i, bytes=len(data), received_chunks=len(got), received_bytes=sum(got.values()))
+
+
+def upload_finish(a):
+    d, meta = _upload(a["upload_id"])
+    if a.get("cancel"):
+        shutil.rmtree(d)
+        return dict(upload_id=a["upload_id"], cancelled=True)
+    got = _received(d)
+    n = meta.get("total_chunks") or (max(got) + 1 if got else 0)
+    missing = [i for i in range(n) if i not in got]
+    if not got or missing:
+        raise ValueError(f"Missing pieces {missing[:50] or [0]} of {n or '?'}: send them with files_upload_chunk, then finish again")
+    extra = sorted(i for i in got if i >= n)
+    if extra:
+        raise ValueError(f"Pieces {extra[:50]} are past total_chunks={n}")
+    data = b"".join((d / str(i)).read_bytes() for i in range(n))
+    if meta.get("size") is not None and len(data) != meta["size"]:
+        raise ValueError(f"Size mismatch: received {len(data)} bytes, expected {meta['size']}; check or resend pieces, then finish again")
+    actual = hashlib.sha256(data).hexdigest()
+    if meta.get("sha256") and actual != meta["sha256"]:
+        raise ValueError(f"sha256 mismatch: received {actual}, expected {meta['sha256']}; check or resend pieces, then finish again")
+    out = ops.put(meta["path"], data, CALLER, meta["on_conflict"])
+    shutil.rmtree(d, ignore_errors=True)
+    out.update(sha256=actual, chunks=n)
+    return out
 
 
 HANDLERS = {
@@ -122,6 +247,9 @@ HANDLERS = {
     "files_copy": lambda a: _plan_or_preview(_items(a, "cp")),
     "files_mkdir": lambda a: _plan_or_preview([{"op": "mkdir", "to": p} for p in a["paths"]]),
     "files_write": write,
+    "files_upload_start": upload_start,
+    "files_upload_chunk": upload_chunk,
+    "files_upload_finish": upload_finish,
     "files_trash": lambda a: _plan_or_preview([{"op": "trash", "from": p} for p in a["paths"]]),
     "files_apply": lambda a: ops.apply_preview(a["preview"], CALLER, background=True),
     "files_undo": lambda a: ops.undo(a["batch"], CALLER),

@@ -216,3 +216,53 @@ def test_a_broken_package_is_never_copied(drive):
     except RuntimeError as e: r = str(e)
     assert 'package' in str(r)
     assert not list((m / 'Desktop').glob('*deck*')) and (m / 'Downloads/deck.key').exists()
+
+
+def test_chunked_upload_of_an_image(drive):
+    import base64, hashlib, io
+    from PIL import Image
+    m, cat, state = drive
+    t = ft
+    img = Image.effect_noise((256, 256), 64).convert('RGB')     # noise: a PNG that does not compress away
+    buf = io.BytesIO(); img.save(buf, 'PNG'); png = buf.getvalue()
+    assert len(png) > 100_000
+    pieces = [png[i:i + 22_000] for i in range(0, len(png), 22_000)]
+    assert len(pieces) >= 5
+    s = t.HANDLERS['files_upload_start']({'path': 'Desktop/noise.png', 'size': len(png),
+                                          'sha256': hashlib.sha256(png).hexdigest(), 'total_chunks': len(pieces)})
+    uid = s['upload_id']
+    for i in reversed(range(1, len(pieces))):                    # any order
+        t.HANDLERS['files_upload_chunk']({'upload_id': uid, 'index': i, 'base64': base64.b64encode(pieces[i]).decode()})
+    with pytest.raises(ValueError, match='Missing pieces \\[0\\]'):
+        t.HANDLERS['files_upload_finish']({'upload_id': uid})
+    t.HANDLERS['files_upload_chunk']({'upload_id': uid, 'index': 0, 'base64': base64.b64encode(b'wrong').decode()})
+    with pytest.raises(ValueError, match='Size mismatch'):
+        t.HANDLERS['files_upload_finish']({'upload_id': uid})
+    t.HANDLERS['files_upload_chunk']({'upload_id': uid, 'index': 0, 'base64': base64.b64encode(pieces[0]).decode()})  # resend replaces
+    out = t.HANDLERS['files_upload_finish']({'upload_id': uid})
+    assert out['state'] == 'done' and out['path'] == 'Desktop/noise.png' and out['chunks'] == len(pieces)
+    assert (m / 'Desktop/noise.png').read_bytes() == png
+    assert Image.open(m / 'Desktop/noise.png').size == (256, 256)
+    assert not (state / 'uploads' / uid).exists()
+    with pytest.raises(ValueError, match='Unknown upload'):
+        t.HANDLERS['files_upload_chunk']({'upload_id': uid, 'index': 0, 'base64': 'AA=='})
+    # same rules as files_write: no overwrite unless rename, mirror off limits, sha256 checked, cancel drops it
+    with pytest.raises(FileExistsError):
+        t.HANDLERS['files_upload_start']({'path': 'Desktop/noise.png'})
+    with pytest.raises(ValueError, match='Autograph'):
+        t.HANDLERS['files_upload_start']({'path': 'Documents/Autograph/x.png'})
+    s2 = t.HANDLERS['files_upload_start']({'path': 'Desktop/noise.png', 'on_conflict': 'rename', 'sha256': '0' * 64})
+    t.HANDLERS['files_upload_chunk']({'upload_id': s2['upload_id'], 'index': 0, 'base64': base64.b64encode(png).decode()})
+    with pytest.raises(ValueError, match='sha256 mismatch'):
+        t.HANDLERS['files_upload_finish']({'upload_id': s2['upload_id']})
+    assert t.HANDLERS['files_upload_finish']({'upload_id': s2['upload_id'], 'cancel': True})['cancelled']
+    s3 = t.HANDLERS['files_upload_start']({'path': 'Desktop/noise.png', 'on_conflict': 'rename'})
+    for i, p in enumerate(pieces):
+        t.HANDLERS['files_upload_chunk']({'upload_id': s3['upload_id'], 'index': i, 'base64': base64.b64encode(p).decode()})
+    assert t.HANDLERS['files_upload_finish']({'upload_id': s3['upload_id']})['path'] == 'Desktop/noise (2).png'
+    # text still passes the vault filter
+    s4 = t.HANDLERS['files_upload_start']({'path': 'Desktop/notes.md'})
+    t.HANDLERS['files_upload_chunk']({'upload_id': s4['upload_id'], 'index': 0, 'base64': base64.b64encode(b'# Notes\n').decode()})
+    t.HANDLERS['files_upload_chunk']({'upload_id': s4['upload_id'], 'index': 1, 'base64': base64.b64encode(b'hello\n').decode()})
+    assert t.HANDLERS['files_upload_finish']({'upload_id': s4['upload_id']})['state'] == 'done'
+    assert (m / 'Desktop/notes.md').read_text() == '# Notes\nhello\n'
