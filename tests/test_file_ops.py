@@ -266,3 +266,23 @@ def test_chunked_upload_of_an_image(drive):
     t.HANDLERS['files_upload_chunk']({'upload_id': s4['upload_id'], 'index': 1, 'base64': base64.b64encode(b'hello\n').decode()})
     assert t.HANDLERS['files_upload_finish']({'upload_id': s4['upload_id']})['state'] == 'done'
     assert (m / 'Desktop/notes.md').read_text() == '# Notes\nhello\n'
+
+
+def test_upload_limits(drive, monkeypatch):
+    import base64
+    from autograph.connectors.apple.icloud_drive import file_tools as f
+    m, cat, state = drive
+    assert f.MAX_BYTES == 20 * 1024 * 1024 and f.UPLOAD_MAX_BYTES == 100 * 1024 * 1024
+    with pytest.raises(ValueError, match='20 MB'):            # files_write stays at 20 MB
+        f.write({'path': 'Desktop/big.bin', 'base64': base64.b64encode(bytes(f.MAX_BYTES + 1)).decode()})
+    assert f.upload_start({'path': 'Desktop/big.bin', 'size': 60 * 1024 * 1024})['upload_id']   # past 20 MB is fine chunked
+    with pytest.raises(ValueError, match='100 MB'):
+        f.upload_start({'path': 'Desktop/big.bin', 'size': f.UPLOAD_MAX_BYTES + 1})
+    monkeypatch.setattr(f, 'UPLOAD_MAX_BYTES', 10)            # the running total of pieces is checked too
+    u = f.upload_start({'path': 'Desktop/small.bin'})['upload_id']
+    f.upload_chunk({'upload_id': u, 'index': 0, 'base64': base64.b64encode(b'123456').decode()})
+    with pytest.raises(ValueError, match='add up to more than'):
+        f.upload_chunk({'upload_id': u, 'index': 1, 'base64': base64.b64encode(b'789012').decode()})
+    f.upload_chunk({'upload_id': u, 'index': 0, 'base64': base64.b64encode(b'1234').decode()})   # replacing a piece frees its bytes
+    f.upload_chunk({'upload_id': u, 'index': 1, 'base64': base64.b64encode(b'567890').decode()})
+    assert f.upload_finish({'upload_id': u})['size'] == 10

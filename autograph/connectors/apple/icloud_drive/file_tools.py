@@ -23,7 +23,8 @@ ITEMS = {"type": "array", "maxItems": 200, "items": {"type": "object", "properti
     "on_conflict": {"type": "string", "enum": ["refuse", "rename"]}}, "required": ["from", "to"]}}
 PATHS = {"type": "array", "maxItems": 200, "items": {"type": "string"}}
 
-MAX_BYTES = 20 * 1024 * 1024
+MAX_BYTES = 20 * 1024 * 1024           # files_write: one base64 string in one call
+UPLOAD_MAX_BYTES = 100 * 1024 * 1024   # chunked uploads: pieces wait on disk, joined once in memory at finish
 MAX_CHUNKS = 10000
 UPLOAD_TTL_HOURS = 24
 UPLOAD_ID = re.compile(r"u\d{8}-\d{6}-[0-9a-f]{16}")
@@ -70,8 +71,8 @@ TOOLS = [
           "on_conflict": {"type": "string", "enum": ["refuse", "rename"]}}, ("path",), read_only=False),
     tool("files_upload_start", "Start a chunked upload",
          "Begin saving a binary file too big for one files_write call: send it in pieces with files_upload_chunk, then "
-         "files_upload_finish. Same rules as files_write (new files only unless on_conflict=rename, up to about 20 MB, text "
-         "passes the vault filter). Give size and sha256 (hex, of the whole decoded file) when you know them; finish checks them. "
+         "files_upload_finish. Same rules as files_write (new files only unless on_conflict=rename, text "
+         "passes the vault filter) but up to about 100 MB. Give size and sha256 (hex, of the whole decoded file) when you know them; finish checks them. "
          f"Unfinished uploads are dropped after {UPLOAD_TTL_HOURS} hours." + WHERE,
          {"path": {"type": "string"}, "size": {"type": "integer", "minimum": 1, "description": "Total bytes of the decoded file"},
           "sha256": {"type": "string", "description": "Hex SHA-256 of the whole decoded file"},
@@ -173,8 +174,8 @@ def upload_start(a):
     if on_conflict == "refuse" and os.path.lexists(ops.on_mount(dst)):
         raise FileExistsError(f"{dst} exists (nothing is overwritten; use on_conflict=rename)")
     size, digest = a.get("size"), a.get("sha256")
-    if size is not None and not 0 < int(size) <= MAX_BYTES:
-        raise ValueError("Too large for a chat upload (20 MB); use autograph files put on the Pi.")
+    if size is not None and not 0 < int(size) <= UPLOAD_MAX_BYTES:
+        raise ValueError("Too large for a chat upload (100 MB); use autograph files put on the Pi.")
     if digest is not None:
         digest = digest.strip().lower()
         if not re.fullmatch(r"[0-9a-f]{64}", digest):
@@ -202,8 +203,8 @@ def upload_chunk(a):
     if not data:
         raise ValueError("Empty piece")
     got = _received(d)
-    if sum(got.values()) - got.get(i, 0) + len(data) > MAX_BYTES:
-        raise ValueError("The pieces add up to more than 20 MB; use autograph files put on the Pi.")
+    if sum(got.values()) - got.get(i, 0) + len(data) > UPLOAD_MAX_BYTES:
+        raise ValueError("The pieces add up to more than 100 MB; use autograph files put on the Pi.")
     tmp = d / f".{i}.part"
     tmp.write_bytes(data)
     os.replace(tmp, d / str(i))
